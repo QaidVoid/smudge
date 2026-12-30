@@ -195,13 +195,16 @@ Windows, macOS, the BSDs and the web take their windows from winit, pinned to on
 - Remove the `=` from both entries of `crates/smudge-platform/Cargo.toml` and from the one in `tests/consumers/compositor` once a stable version is out.
 - Read the changes since the pinned version for the event types, the drags and the popups, and check `events.rs`, `backend/winit.rs` and `backend/winit/` against them.
 - Check how the loop ends. `ApplicationHandler` has no callback for that, so the app is finished after `run_app_on_demand` returned. When somebody quits an app on macOS from its menu, the process ends without that, so there the last `Destroyed` finishes the app.
+- Check whether a new child window on macOS keeps the level of its parent, and whether `is_maximized` still changes the style of a window there. If not, `share_level` and `Window::is_maximized` can go.
 - Measure the size of the web app, whose limit is in `.github/workflows/ci.yml`. The windows and the loop of 0.31 are trait objects, so what a page never uses of them, such as custom cursors and monitors, stays in its Wasm file. The limit went up for that, so lower it again if the next version leaves such code out.
 
-A popup is a child window on macOS and an owned one on Windows. The library keeps it above its parent and moves it along, and the backend finds its place with `PopupPlace::place`, as on X11. A popup never takes the keyboard when it opens. The first window below it keeps it and hands the keys to the menu that opened last, and the input method writes in that window too, with the place of the text moved. Nothing grabs the pointer: a press on another window of the app closes the menus that are in its way, and the lost focus tells of a press on another program. The handle of the parent goes to the library in `popup_parent`, the one place there with `unsafe`. The popup holds the window of its parent, which therefore closes last.
+A popup is a child window on macOS and an owned one on Windows. The library keeps it above its parent and moves it along, and the backend finds its place with `PopupPlace::place`, as on X11. A popup never takes the keyboard when it opens. The first window below it keeps it and hands the keys to the menu that opened last, and the input method writes in that window too, with the place of the text moved. The window still counts as active while its menu has the keys. On macOS the library puts each new window on the normal level, so the backend gives a popup the level of the window it belongs to, and changes it when that one changes. Nothing grabs the pointer: a press on another window of the app closes the menus that are in its way, and the lost focus tells of a press on another program. The handle of the parent goes to the library in `popup_parent`, the one place there with `unsafe`. The popup holds the window of its parent, which therefore closes last.
 
 A drag out of the app waits in `backend/winit/drag.rs` for its preview, which the library takes only at the start. Until then, or for a quarter of a second, the pointer moves it inside of the app. After that every drag that enters a window is the one of the app, because the systems run only one at a time. Windows runs it in a loop of its own, and the library hands its events over but no redraw. When that loop fails, no event tells the end, so the next press ends the drag for the app.
 
-The loop is woken by a proxy that carries nothing. The events for it wait in a queue behind a lock, and `proxy_wake_up` takes them out in order.
+The loop is woken by a proxy that carries nothing. The events for it wait in a queue behind a lock, and `proxy_wake_up` takes them out in order. `about_to_wait` does the same before every wait, so an event whose wake-up got lost does not lie there until the next one.
+
+An event must never lead to a question that changes the window. On macOS the library answers `is_maximized` for a window without a frame or of a fixed size by giving it another style for a moment. That reports a new size, whose handler asks again. `Window::is_maximized` in `backend/winit.rs` therefore compares such a window with the free area of the monitors.
 
 Files that another app drags in arrive as URIs, some time after the drag entered the window. `events.rs` keeps the drag until then, and a drop that came first waits for its files.
 
@@ -467,6 +470,27 @@ SMUDGE_REQUIRE_SERVERS=1 cargo test -p smudge-platform --no-default-features --f
 ```
 
 Checks of a screen reader need `a11y` beside it, and the ones of the GPU renderer need `gpu`.
+
+### On Windows and macOS
+
+`tests/consumers/desktop-windows` checks the windows on a real desktop. The job for it in `.github/workflows/ci.yml` runs it on both systems for every change:
+
+```sh
+cp Cargo.lock tests/consumers/desktop-windows/
+cargo run --manifest-path tests/consumers/desktop-windows/Cargo.toml -- target/desktop-windows
+```
+
+It moves the pointer, types and replaces the clipboard, and expects a screen without scaling. So run it only on a machine that nobody works at, such as a virtual one. It starts one app for each of its 16 checks, does what a person would do, and compares pictures of the screen and what the app printed with what should be there. A check that fails leaves a picture and a text in the folder that the command names, and CI keeps them.
+
+The checks are in `CHECKS` of `checks.rs`:
+
+- A window opens, draws, takes a new size, is maximized and comes back, hides and shows again.
+- A window at rest costs nearly no processor time.
+- A press and typed text arrive, and text goes through the clipboard both ways.
+- A second window opens and closes, and closing the first one ends the app.
+- A transparent window shows what is behind it.
+- Menus leave their window, take the keys, and close with their window.
+- A drag reaches another app and another window of the same app.
 
 The checks without a window manager start an Xwayland of their own. `SMUDGE_X_SERVER` names another server with its arguments, such as `Xvfb -screen 0 800x600x16`. A CI job runs them on Xvfb, with shared memory, without it, and with 16 bits per pixel.
 

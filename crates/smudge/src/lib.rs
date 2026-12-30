@@ -68,6 +68,10 @@
 //!   real GPU, falling back to the CPU renderer on a software rasterizer.
 //! - **Web:** the CPU renderer runs in a browser on `wasm32-unknown-unknown`;
 //!   `crates/smudge-platform/examples/web` holds a buildable web example.
+//! - **Android:** the frames are drawn through the system's canvas. `cargo smudge
+//!   android` makes, packs and runs such an app.
+//! - **Without a window system:** the `kms` feature shows an application on a
+//!   display of Linux, and the `embed` feature runs one inside a host program.
 //! - **Accessibility:** the AccessKit projection runs on the desktop and on
 //!   Android, with the `a11y` feature, which is on by default. The web target
 //!   has no accessibility backend in this version.

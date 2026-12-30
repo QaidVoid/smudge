@@ -28,8 +28,10 @@
 //! drag-and-drop client on the BSDs, which adopts the display the windowing
 //! library owns because a file drop reaches no other connection, and the lines that
 //! lend a window's Wayland surface or the number of an X11 window to a dialog
-//! library, because its handle types can be made only with unsafe code, and the
-//! three calls on macOS that hand a frame with alpha to a layer of the window.
+//! library, because its handle types can be made only with unsafe code, the
+//! three calls on macOS that hand a frame with alpha to a layer of the window, the
+//! call on macOS that joins the adapter for screen readers to the view of a window,
+//! and the one call on Windows and macOS that names the parent of a popup.
 //! Every other build forbids unsafe code.
 
 #![cfg_attr(

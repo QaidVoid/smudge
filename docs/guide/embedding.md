@@ -2,7 +2,7 @@
 
 <p class="lead">A compositor, a game or a plugin can run a Smudge app without giving it a window. The host brings the clock, the input and the pixels, and draws the app's surfaces wherever it wants them.</p>
 
-Turn on the `embed` feature. An app that opens no window of its own does not need `window`, and without it the program links no window system. `gpu`, `devtools` and `hot-reload` change nothing about that, and neither does `a11y` on Linux and the BSDs. On Windows and macOS `a11y` also compiles the windowing library, because the accessibility adapter there depends on it:
+Turn on the `embed` feature. An app that opens no window of its own does not need `window`, and without it the program links no window system. `gpu`, `devtools`, `hot-reload` and `a11y` change nothing about that:
 
 ```toml
 [dependencies]
@@ -501,7 +501,7 @@ fn answer(host: &mut impl Drags, request: HostRequest) {
 
 `HostRequest::Drag` says that the host runs the drag from now on. The app wants no pointer events for it, and its picture comes with the next frame of the surface. `HostDrag::types` holds the bytes for each MIME type that another program may ask for. After a drop on another program, the host waits until that has everything, and then calls `end_drag` with what the program did. The source may delete its own after `DragAction::Move`, so an earlier call loses data.
 
-Files that another program drags reach the app as `InputEvent::FileHovered` with each motion, and then as `FileDropped` or `FileHoverCancelled`. `dropped_files` reads them from the `text/uri-list` of that program. Other types from other programs have no way into an app yet, also in a window of its own.
+Files that another program drags reach the app as `InputEvent::FileHovered` with each motion, and then as `FileDropped` or `FileHoverCancelled`. `dropped_files` reads them from the `text/uri-list` of that program. Text and links of another program reach the app as `InputEvent::TextHovered` and `TextDropped`. Other types have no way into an app yet, also in a window of its own.
 
 ### Input methods
 
