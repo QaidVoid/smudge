@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fmt::{self, Write};
 
+use smudge_core::animation::Spring;
 use smudge_core::inspect::{CustomProperty, DesktopThemeStatus, NodeStyles, StyleRule, TreeEntry};
 use smudge_core::style::{ComputedText, EdgeValues, Edges, FontFamily, Length, Style, TextAlign};
 use smudge_core::theme::{ColorValue, CornerValues, LengthValue, RadiusValue, Spacing};
@@ -327,6 +328,13 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
             paint.mark_path().map(|_| String::from("from a sheet")),
         ),
         ("content", paint.content().map(|text| format!("{text:?}"))),
+        (
+            "animation duration",
+            paint
+                .animation_duration()
+                .map(|time| format!("{}s", time.as_secs_f64())),
+        ),
+        ("fade", paint.fade().map(spring)),
     ] {
         if let Some(value) = value {
             add(name, true, value);
@@ -371,6 +379,16 @@ fn length_value(value: LengthValue) -> String {
         LengthValue::Literal(value) => length(value),
         LengthValue::Token(token) => format!("theme {}", token.0),
     }
+}
+
+/// Writes a spring as a stylesheet does, as `spring(400 30 1)`.
+fn spring(spring: Spring) -> String {
+    let Spring {
+        stiffness,
+        damping,
+        mass,
+    } = spring;
+    format!("spring({stiffness} {damping} {mass})")
 }
 
 /// Writes logical pixels as `12px`.

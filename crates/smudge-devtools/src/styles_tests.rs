@@ -1,7 +1,10 @@
-use smudge_core::geometry::Color;
+use smudge_core::geometry::{Color, Point};
 use smudge_core::path::{LineCap, LineJoin};
 use smudge_core::style::{Align, Edges, Length, Style};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorToken, CornerRadii, SpaceToken, Spacing};
+use smudge_core::widget::panel;
+use smudge_test::Harness;
 
 use super::style_lines;
 
@@ -77,4 +80,24 @@ fn spacing_lines_show_the_token_name_alongside_literal_values() {
             ("gap", format!("4px theme {}", small.0)),
         ]
     );
+}
+
+#[test]
+fn the_motion_that_a_sheet_sets_is_listed() {
+    let mut window = Harness::new(40.0, 40.0, 1.0, || panel().style_name("page"));
+    let css = "page { animation-duration: 1500ms; fade: spring(200 20 1); }";
+    window
+        .app()
+        .add_stylesheet(Stylesheet::parse("app.css", css));
+    window.frame();
+    let middle = Point { x: 20.0, y: 20.0 };
+    let page = window.app().node_at(middle).expect("the page is there");
+    let details = window.app().node_details(page).expect("the page is live");
+    let lines = style_lines(&details.resolved);
+    for line in [
+        ("animation duration", String::from("1.5s")),
+        ("fade", String::from("spring(200 20 1)")),
+    ] {
+        assert!(lines.contains(&line), "{lines:?}");
+    }
 }
