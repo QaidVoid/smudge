@@ -3,7 +3,8 @@
 //! This is a test program without the standard test runner, because the
 //! event loop of a window needs the main thread: the program starts itself
 //! again as the client it watches. A check whose server is not installed is
-//! skipped with the reason, and fails when `SMUDGE_REQUIRE_SERVERS` is `1`.
+//! skipped with the reason, and fails when `SMUDGE_REQUIRE_SERVERS` is `1`,
+//! unless it needs a program that few systems have.
 //! A build for one window system leaves out the checks of the other one.
 //! `tests/support/labwc.sh` unpacks the compositor, whose path goes into
 //! `SMUDGE_LABWC`, and `tests/support/mutter.sh` a second one of another
@@ -154,7 +155,9 @@ mod linux {
 
     #[cfg(feature = "a11y")]
     use crate::readers::{CHECKS as READERS, client as reader};
-    use crate::server::{Client, ON_X11, Wayland, private, private_dir, required, wait_for};
+    use crate::server::{
+        Client, ON_X11, OPTIONAL, Wayland, private, private_dir, required, wait_for,
+    };
 
     #[cfg(feature = "x11")]
     use crate::x11::CHECKS as X11;
@@ -417,7 +420,9 @@ mod linux {
     fn passes(name: &str, check: &Check) -> bool {
         match catch_unwind(AssertUnwindSafe(check)) {
             Ok(Ok(())) => println!("test {name} ... ok"),
-            Ok(Err(reason)) if !required() => println!("test {name} ... skipped: {reason}"),
+            Ok(Err(reason)) if !required() || reason.starts_with(OPTIONAL) => {
+                println!("test {name} ... skipped: {reason}");
+            }
             Ok(Err(reason)) => {
                 println!("test {name} ... FAILED: {reason}");
                 return false;

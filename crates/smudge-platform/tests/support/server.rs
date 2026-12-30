@@ -102,6 +102,10 @@ pub(crate) fn required() -> bool {
     std::env::var_os("SMUDGE_REQUIRE_SERVERS").is_some_and(|value| value == "1")
 }
 
+/// What the reason of a check begins with that may be skipped even when the servers are
+/// [`required`], because it needs a program that few systems have.
+pub(crate) const OPTIONAL: &str = "optional: ";
+
 /// A process that ends with the test.
 struct Process(Child);
 

@@ -28,7 +28,7 @@ use crate::drags::CONTENT;
 use crate::keys::skip_to;
 use crate::layers::{exit, listen_for};
 use crate::linux::{Check, this};
-use crate::server::{Client, PATIENCE, Wayland, wait_for};
+use crate::server::{Client, OPTIONAL, PATIENCE, Wayland, wait_for};
 use crate::x11::Bare;
 
 pub(crate) const CHECKS: &[(&str, Check)] = &[
@@ -266,13 +266,11 @@ fn copies_go_between_an_x11_app_and_a_wayland_app() -> Result<(), String> {
 }
 
 /// The same with an X server that is an ordinary client of the compositor. The one that
-/// is installed does not always notice that a window opened, and then there is nothing to
-/// check.
+/// is installed does not always notice that a window opened, and then the check is skipped.
 fn copies_go_through_an_x_server_beside_the_compositor() -> Result<(), String> {
     const BRIDGE: &str = "/usr/bin/xwayland-satellite";
     if !Path::new(BRIDGE).exists() {
-        println!("there is no {BRIDGE}, so nothing is checked");
-        return Ok(());
+        return Err(format!("{OPTIONAL}there is no {BRIDGE}"));
     }
     let session = Wayland::start("x11-beside", &[])?;
     let mut bridge = Command::new(BRIDGE);
@@ -283,7 +281,7 @@ fn copies_go_through_an_x_server_beside_the_compositor() -> Result<(), String> {
     let mut on_x11 = session.x11_client(&this("exchanges"))?;
     on_x11.env("DISPLAY", ":7");
     if !exchange_copies(&session, on_x11) {
-        println!("{BRIDGE} does not show the window, so nothing is checked");
+        return Err(format!("{OPTIONAL}{BRIDGE} does not show the window"));
     }
     Ok(())
 }
