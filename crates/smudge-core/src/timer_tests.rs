@@ -249,6 +249,36 @@ fn due_timers_run_between_frames_and_wake_only_when_they_write() {
 }
 
 #[test]
+fn a_blink_rests_for_its_period_after_a_slow_frame() {
+    let start = Instant::now();
+    let ms = Duration::from_millis;
+    let runs = Rc::new(Cell::new(0));
+    let ran = Rc::clone(&runs);
+    let (mut app, clock) = timed(start, move || {
+        timer::every_after(ms(100), ms(100), move || ran.set(ran.get() + 1)).detach();
+    });
+    app.frame();
+    app.run_due_timers();
+    clock.advance(ms(100));
+    app.run_due_timers();
+    assert_eq!(runs.get(), 1);
+
+    app.frame();
+    clock.advance(ms(250));
+    app.run_due_timers();
+    assert_eq!(runs.get(), 1, "the slow frame took the whole period");
+    assert_eq!(app.next_deadline(), Some(start + ms(450)));
+    clock.advance(ms(100));
+    app.run_due_timers();
+    assert_eq!(runs.get(), 2);
+
+    app.frame();
+    clock.advance(ms(20));
+    app.run_due_timers();
+    assert_eq!(app.next_deadline(), Some(start + ms(550)), "a quick frame");
+}
+
+#[test]
 fn an_effect_rerun_creates_its_timer_under_the_effect_owner() {
     let start = Instant::now();
     let (fired, set_fired) = signal_local(0u32);

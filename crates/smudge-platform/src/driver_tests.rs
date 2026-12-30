@@ -241,6 +241,19 @@ fn a_timer_that_is_always_due_does_not_spin_without_a_surface() {
 }
 
 #[test]
+fn a_caret_blinks_with_pauses_where_a_frame_takes_longer_than_a_blink() {
+    let mut system = FakeLoop::new();
+    let value = RwSignal::new(String::from("slow"));
+    let mut driver = system.start(move || text_input(value).autofocus(), |_| {});
+    system.create(&mut driver, 120, 80, 1.0);
+    system.frame_time = 600 * MS;
+    let screen = Rc::clone(&system.screen);
+    let before = screen.redraws.get();
+    system.pass(&mut driver, 11_300 * MS);
+    assert_eq!(screen.redraws.get() - before, 10);
+}
+
+#[test]
 fn a_press_ends_when_its_surface_goes_away() {
     let mut system = FakeLoop::new();
     let count = RwSignal::new(0);

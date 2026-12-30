@@ -18,7 +18,7 @@ use smudge_core::semantics::{
 use smudge_core::style::{ComputedText, Edges, Length, Part, pct, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorToken, ColorValue};
-use smudge_core::timer::{self, TimerHandle, after, every};
+use smudge_core::timer::{self, TimerHandle, after, every, every_after};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
 use smudge_core::widget_text::WidgetText;
@@ -362,7 +362,7 @@ impl View {
         } else if self.blink_at.get() != Some(cursor) || self.blink.borrow().is_none() {
             self.lit.set_if_new(true);
             let lit = self.lit.clone();
-            let timer = every(BLINK, move || lit.update(|lit| *lit = !*lit));
+            let timer = every_after(BLINK, BLINK, move || lit.update(|lit| *lit = !*lit));
             *self.blink.borrow_mut() = Some(timer);
         }
         self.blink_at.set(Some(cursor));

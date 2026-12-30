@@ -140,6 +140,10 @@ struct TimerEntry {
     period: Option<Duration>,
     /// Whether the timer only wakes a task.
     wakes: bool,
+    /// Whether the period starts over after a frame that took longer than it.
+    rests: bool,
+    /// Whether the frame that shows the last run is still to come.
+    unshown: Cell<bool>,
     /// The time the timer fires at next.
     next: Cell<Instant>,
     /// The closure to run. Taken out while it runs, so a callback that drops
@@ -215,6 +219,8 @@ pub(crate) struct TimerBook {
     /// The timers, in no particular order. Canceled timers are pruned after
     /// each round of firing.
     timers: Vec<Rc<TimerEntry>>,
+    /// Whether a frame ran since the timers last ran between two frames.
+    pub(crate) framed: bool,
     /// How long the pointer rests before a tooltip shows.
     pub(crate) tooltip_delay: Duration,
 }
@@ -225,6 +231,7 @@ impl TimerBook {
         TimerBook {
             clock,
             timers: Vec::new(),
+            framed: false,
             tooltip_delay: crate::element::TOOLTIP_DELAY,
         }
     }
@@ -238,6 +245,23 @@ impl TimerBook {
             .map(|entry| entry.next.get())
             .min()
     }
+
+    /// Gives every timer that rests its whole period from now on, when it came
+    /// due again while the frame that shows its last run was still being made.
+    fn rest(&mut self) {
+        if !std::mem::take(&mut self.framed) {
+            return;
+        }
+        let now = self.clock.now();
+        for entry in self.timers.iter().filter(|entry| entry.rests) {
+            if entry.unshown.replace(false)
+                && entry.next.get() <= now
+                && let Some(next) = now.checked_add(entry.period.unwrap_or_default())
+            {
+                entry.next.set(next);
+            }
+        }
+    }
 }
 
 /// Registers a timer that fires after `delay` and, when `period` is given,
@@ -250,6 +274,7 @@ fn register(
     period: Option<Duration>,
     delay: Duration,
     wakes: bool,
+    rests: bool,
     run: Box<dyn FnMut()>,
 ) -> Option<Rc<TimerEntry>> {
     let (owner, book) = runtime::app_service(|root| &root.timer_book)?;
@@ -257,6 +282,8 @@ fn register(
     let entry = Rc::new(TimerEntry {
         period,
         wakes,
+        rests,
+        unshown: Cell::new(true),
         next: Cell::new(next),
         run: RefCell::new(Some(run)),
         active: Cell::new(true),
@@ -283,6 +310,12 @@ fn register(
 pub(crate) fn fire_due(book: &RefCell<TimerBook>) -> bool {
     let round = book.borrow().timers.clone();
     fire_round(book, round)
+}
+
+/// Runs the due timers as [`fire_due`] does, between two frames.
+pub(crate) fn fire_between(book: &RefCell<TimerBook>) -> bool {
+    book.borrow_mut().rest();
+    fire_due(book)
 }
 
 /// Fires only the due timers that wake a task.
@@ -313,6 +346,7 @@ fn fire_round(book: &RefCell<TimerBook>, mut round: Vec<Rc<TimerEntry>>) -> bool
         if !run_entry(entry) {
             entry.active.set(false);
         } else if let Some(period) = entry.period {
+            entry.unshown.set(true);
             match entry.next.get().max(now).checked_add(period) {
                 Some(next) => entry.next.set(next),
                 None => entry.active.set(false),
@@ -430,14 +464,20 @@ pub(crate) fn tooltip_delay() -> Duration {
 /// A duration of zero fires at the start of the next frame, and one too long
 /// for the clock to count, such as [`Duration::MAX`], never fires.
 pub fn after(duration: Duration, fun: impl FnMut() + 'static) {
-    register(None, duration, false, Box::new(crate::hot::wrap_mut(fun)));
+    register(
+        None,
+        duration,
+        false,
+        false,
+        Box::new(crate::hot::wrap_mut(fun)),
+    );
 }
 
 /// Wakes a task through `wake` once `duration` has passed, unless the handle
 /// drops before.
 pub(crate) fn wake_after(duration: Duration, wake: impl FnMut() + 'static) -> TimerHandle {
     TimerHandle {
-        entry: register(None, duration, true, Box::new(wake)),
+        entry: register(None, duration, true, false, Box::new(wake)),
     }
 }
 
@@ -447,7 +487,13 @@ pub(crate) fn wake_after(duration: Duration, wake: impl FnMut() + 'static) -> Ti
 /// handle to cancel the callback before it runs, or keep it while the
 /// callback should remain scheduled.
 pub fn after_cancellable(duration: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
-    let entry = register(None, duration, false, Box::new(crate::hot::wrap_mut(fun)));
+    let entry = register(
+        None,
+        duration,
+        false,
+        false,
+        Box::new(crate::hot::wrap_mut(fun)),
+    );
     TimerHandle {
         entry: Some(entry.unwrap_or_else(|| inactive_entry(duration))),
     }
@@ -463,18 +509,29 @@ pub fn after_cancellable(duration: Duration, fun: impl FnMut() + 'static) -> Tim
 /// long as the timer should run; see [`TimerHandle`]. When no timer can be
 /// created, the handle that comes back is inert and cancels nothing.
 pub fn every(period: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
-    every_after(period, period, fun)
+    repeat(period, period, false, fun)
 }
 
-/// Runs `fun` as [`every`] does, but the first time after `delay`.
+/// Runs `fun` as [`every`] does, but the first time after `delay`, and rests
+/// between two runs.
+///
+/// A frame that takes longer than `period` would find a timer of [`every`] due
+/// again, so the app would draw without a pause. This one then waits a whole
+/// `period` after the frame, which suits a blink that runs while the app is
+/// idle.
 #[doc(hidden)]
 pub fn every_after(delay: Duration, period: Duration, fun: impl FnMut() + 'static) -> TimerHandle {
-    let entry = register(
-        Some(period),
-        delay,
-        false,
-        Box::new(crate::hot::wrap_mut(fun)),
-    );
+    repeat(delay, period, true, fun)
+}
+
+fn repeat(
+    delay: Duration,
+    period: Duration,
+    rests: bool,
+    fun: impl FnMut() + 'static,
+) -> TimerHandle {
+    let run = Box::new(crate::hot::wrap_mut(fun));
+    let entry = register(Some(period), delay, false, rests, run);
     TimerHandle {
         entry: Some(entry.unwrap_or_else(|| inactive_entry(delay))),
     }
@@ -488,6 +545,8 @@ fn inactive_entry(period: Duration) -> Rc<TimerEntry> {
     Rc::new(TimerEntry {
         period: Some(period),
         wakes: false,
+        rests: false,
+        unshown: Cell::new(false),
         next: Cell::new(Instant::now()),
         run: RefCell::new(None),
         active: Cell::new(false),

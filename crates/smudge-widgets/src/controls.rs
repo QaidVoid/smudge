@@ -1919,7 +1919,8 @@ impl Pulse {
             return;
         }
         let pulse = Rc::downgrade(self);
-        let timer = timer::every(Duration::from_secs_f64(PULSE_HALF), move || {
+        let half = Duration::from_secs_f64(PULSE_HALF);
+        let timer = timer::every_after(half, half, move || {
             if let Some(pulse) = pulse.upgrade() {
                 pulse.tick();
             }

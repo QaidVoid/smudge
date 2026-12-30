@@ -365,6 +365,8 @@ pub(crate) struct FakeLoop {
     /// The monitors that an app knows from the start.
     pub(crate) outputs: Vec<Output>,
     pub(crate) clock: VirtualClock,
+    /// How long the clock says each frame takes.
+    pub(crate) frame_time: Duration,
     pub(crate) waker: Waker,
     posted: Receiver<PlatformEvent>,
     events: VecDeque<BackendEvent>,
@@ -404,6 +406,7 @@ impl FakeLoop {
             refuses_presenters: false,
             outputs: Vec::new(),
             clock: VirtualClock::new(Instant::now()),
+            frame_time: Duration::ZERO,
             waker: Waker::new(move |event| {
                 let _ = post.send(event);
             }),
@@ -618,6 +621,7 @@ impl FakeLoop {
                     screen.redraws.set(screen.redraws.get() + 1);
                     screen.shows.set(screen.paced.get());
                     driver.event(surface, BackendEvent::Redraw(None));
+                    self.clock.advance(self.frame_time);
                 }
             }
             self.open_windows(driver);

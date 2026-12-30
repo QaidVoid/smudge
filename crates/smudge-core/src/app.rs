@@ -1791,7 +1791,7 @@ impl App {
     /// when it has something to show. [`App::frame`] runs due timers itself
     /// as well, so a caller that draws every frame needs no call.
     pub fn run_due_timers(&mut self) {
-        if timer::fire_due(&self.timers) {
+        if timer::fire_between(&self.timers) {
             self.note_handled();
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2799,6 +2799,7 @@ impl App {
         if let Some(tasks) = crate::task::book_of(&self.channels) {
             tasks.frame_ran(&self.surface.owner.0.data().scope);
         }
+        self.timers.borrow_mut().framed = true;
         retest_pointer
     }
 
