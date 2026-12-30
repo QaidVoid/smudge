@@ -30,7 +30,7 @@ use smudge_core::geometry::{Color, Corners, Point, Rect};
 use smudge_core::input::{ClipboardAction, Drag, Handled, Key, KeyEvent, event_time};
 use smudge_core::paint::PaintOp;
 use smudge_core::reactive::{
-    Owner, RenderEffect, RwSignal, prelude::*, provide_context, use_context,
+    Owner, RenderEffect, RwSignal, prelude::*, provide_context, use_context, write_back,
 };
 use smudge_core::semantics::{TextAffinity, TextOffset, TextSelection};
 use smudge_core::style::{Part, TextAlign, WritingDirection, px};
@@ -564,7 +564,7 @@ impl BlockReveal {
             None
         } else {
             let (_, _, order) = request?;
-            self.requested.set(None);
+            write_back(|| self.requested.set(None));
             Some(order)
         };
         let nav = nav.clone();
@@ -586,7 +586,7 @@ impl BlockReveal {
         self.retry.current.set(None);
         self.retry.waiting.set(false);
         if self.requested.read(Option::is_some) {
-            self.requested.set(None);
+            write_back(|| self.requested.set(None));
         }
     }
 

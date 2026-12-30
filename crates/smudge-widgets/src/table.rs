@@ -19,7 +19,7 @@ use smudge_core::geometry::{Point, Size};
 use smudge_core::hot;
 use smudge_core::input::{Drag, Handled, Key, PointerButton};
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{RwSignal, prelude::*, write_back};
 use smudge_core::semantics::{Role, SortDirection};
 use smudge_core::style::{
     Align, Direction, EdgeValues, Edges, Justify, Length, WritingDirection, pct, px,
@@ -423,7 +423,7 @@ where
         move || {
             state.settle_requests();
             if state.press_echo.with(Option::is_some) {
-                state.press_echo.set(None);
+                write_back(|| state.press_echo.set(None));
             }
         }
     });

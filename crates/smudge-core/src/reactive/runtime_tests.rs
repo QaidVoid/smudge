@@ -725,6 +725,29 @@ fn reads_that_wake_nothing_and_writes_elsewhere_give_no_warning() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn a_write_back_gives_no_warning_and_still_runs_the_effect_again() {
+    use crate::reactive::{Owner, RenderEffect, RwSignal, prelude::*, write_back};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let owner = Owner::new();
+    owner.set();
+    let request = RwSignal::new(Some(1));
+    let runs = Rc::new(Cell::new(0));
+    let (taken, counted) = (request.clone(), Rc::clone(&runs));
+    let _effect = RenderEffect::new(move || {
+        counted.set(counted.get() + 1);
+        if taken.get().is_some() {
+            write_back(|| taken.set(None));
+        }
+    });
+    super::flush();
+    assert_eq!((request.get(), runs.get()), (None, 2));
+    assert_eq!(super::loops::take_warnings(), Vec::<String>::new());
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn a_cycle_warns_once_and_still_panics() {
     use crate::reactive::{Owner, RenderEffect, RwSignal, prelude::*};
     use std::cell::Cell;

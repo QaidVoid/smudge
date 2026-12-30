@@ -24,7 +24,7 @@ use std::rc::Rc;
 use smudge_core::element::{Element, IntoElement, Value, for_each};
 use smudge_core::input::{Handled, Key, KeyEvent};
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
+use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*, write_back};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Edges, Length, px};
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
@@ -1087,13 +1087,13 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                             }
                         }
                     };
-                    scroll.request.set(None);
+                    write_back(|| scroll.request.set(None));
                     state.held = None;
                     if wanted < max
                         && follows
                         && let Some(signal) = following.read(Clone::clone)
                     {
-                        signal.set(false);
+                        write_back(|| signal.set(false));
                         follows = false;
                     }
                 }
@@ -1104,7 +1104,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                     {
                         relative = None;
                         if laid_out.is_some() {
-                            reveal.set(None);
+                            write_back(|| reveal.set(None));
                         }
                         if let Some(at) = state.index.position(&reveal_key) {
                             state.held = None;
@@ -1122,7 +1122,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
                                 && follows
                                 && let Some(signal) = following.read(Clone::clone)
                             {
-                                signal.set(false);
+                                write_back(|| signal.set(false));
                                 follows = false;
                             }
                         }
@@ -1139,7 +1139,7 @@ pub(crate) fn keyed<T: 'static, K: Eq + Hash + Clone + 'static, E: IntoElement>(
             }
             resizing.set(relative.map(|(key, fraction, _)| (key, fraction, wanted)));
             if wanted != offset.read(|value| *value) {
-                offset.set(wanted);
+                write_back(|| offset.set(wanted));
             }
 
             let anchor_at = {

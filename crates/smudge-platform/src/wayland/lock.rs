@@ -48,7 +48,7 @@ use std::time::Duration;
 use smudge_core::element::{AnyElement, IntoElement};
 use smudge_core::hot;
 use smudge_core::input::{GesturePhase, InputEvent};
-use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+use smudge_core::reactive::{Owner, RwSignal, prelude::*, write_back};
 use smudge_core::window::{
     self, LayerAttributes, Output, OutputId, SurfaceId, WindowAttributes, WindowHandle,
 };
@@ -129,7 +129,7 @@ pub fn lock<V: IntoElement>(view: impl Fn(Output) -> V + 'static) -> Result<(), 
         covers: Vec::new(),
     }));
     lock.asked.set(true);
-    lock.state.set(LockState::Locking);
+    write_back(|| lock.state.set(LockState::Locking));
     Ok(())
 }
 

@@ -64,23 +64,9 @@ pub(crate) fn read(signal: NodeId, at: Site) {
     }
 }
 
-/// Returns whether `site` lies in the sources of this library, whose own
-/// effects read back what they clamp or acknowledge on purpose.
-fn in_library(site: Site) -> bool {
-    let here = file!();
-    let Some(crates) = here.rfind("smudge-core").map(|at| &here[..at]) else {
-        return false;
-    };
-    let Some(path) = site.file().strip_prefix(crates) else {
-        return false;
-    };
-    path.starts_with("smudge")
-        && path.split(['/', '\\']).nth(1) == Some("src")
-        && !path.ends_with("_tests.rs")
-}
-
 /// Warns when the code at `at` writes `signal` in an effect that read it,
-/// once for each pair of places outside the library.
+/// once for each pair of places. The library writes its own signals with
+/// [`write_back`](super::super::write_back) where that is on purpose.
 pub(crate) fn written(signal: NodeId, at: Site) {
     if !in_effect() {
         return;
@@ -99,9 +85,6 @@ pub(crate) fn written(signal: NodeId, at: Site) {
         let Some(read) = found else {
             return;
         };
-        if in_library(read) && in_library(at) {
-            continue;
-        }
         warn(&format!(
             "an effect reads a signal at {read} and writes it at {at}, so its own write runs it \
              again. Read the signal there with `read`, which does not track it, or derive the \

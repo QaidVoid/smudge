@@ -14,7 +14,7 @@ use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::input::{ButtonEvent, Drag, Handled, ImePurpose, Key, PointerButton};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{RwSignal, prelude::*, write_back};
 use smudge_core::semantics::{Checked, Role, Semantics, ValueRange};
 use smudge_core::style::{
     Align, ComputedText, EdgeValues, Edges, Length, WritingDirection, pct, px,
@@ -935,8 +935,10 @@ impl IntoElement for RangeSlider {
                 move || {
                     let (low_value, high_value) = (low.get(), high.get());
                     if low_value > high_value {
-                        low.set(high_value);
-                        high.set(low_value);
+                        write_back(|| {
+                            low.set(high_value);
+                            high.set(low_value);
+                        });
                     }
                 }
             },

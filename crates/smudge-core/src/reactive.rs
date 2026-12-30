@@ -486,6 +486,18 @@ impl<T: 'static> Update<T> for WriteSignal<T> {
     }
 }
 
+/// Runs `write`, which writes a signal of this library that the running effect
+/// read before, such as a request that it takes. Debug builds do not warn about
+/// that one.
+///
+/// Reads inside of `write` are not tracked.
+#[doc(hidden)]
+pub fn write_back<T>(write: impl FnOnce() -> T) -> T {
+    #[cfg(debug_assertions)]
+    let _untracked = ContextGuard::untracked();
+    write()
+}
+
 /// Creates a signal and returns its read and write halves.
 ///
 /// The signal is disposed when the current owner is cleaned up. Handles that

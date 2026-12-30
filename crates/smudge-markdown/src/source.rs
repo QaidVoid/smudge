@@ -5,7 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+use smudge_core::reactive::{Owner, RwSignal, prelude::*, write_back};
 use smudge_text::SelectionKeys;
 
 use crate::document::{Document, Footnotes};
@@ -656,7 +656,7 @@ impl ShownNotes {
     }
 
     fn clear(&self) {
-        self.signal.set(Rc::default());
+        write_back(|| self.signal.set(Rc::default()));
         *self.by_block.borrow_mut() = Vec::new();
     }
 
@@ -668,7 +668,7 @@ impl ShownNotes {
             return (false, false);
         }
         let order_changed = !previous.same_definitions(notes);
-        self.signal.set(Rc::clone(notes));
+        write_back(|| self.signal.set(Rc::clone(notes)));
         (
             previous.notes.is_empty() != notes.notes.is_empty(),
             order_changed,

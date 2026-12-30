@@ -27,7 +27,7 @@ use smudge_core::element::{Element, IntoElement, Value};
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{Drag, Handled, by_finger, finger_drag};
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{RwSignal, prelude::*};
+use smudge_core::reactive::{RwSignal, prelude::*, write_back};
 use smudge_core::semantics::{Role, ScrollRoom, Semantics};
 use smudge_core::style::{
     Align, Direction, EdgeValues, Edges, Justify, Length, Overflow, WritingDirection, pct, px,
@@ -459,7 +459,7 @@ impl ScrollChrome {
         let requested = finite(held.unwrap_or(desired)).max(0.0);
         if along == Along::Y && !self.axis.get().vertical() {
             if desired != 0.0 {
-                signal.set(0.0);
+                write_back(|| signal.set(0.0));
             }
             state.bound.set(0.0);
             return 0.0;
@@ -486,7 +486,7 @@ impl ScrollChrome {
                 state.held.set(None);
             }
             if offset != desired {
-                signal.set(offset);
+                write_back(|| signal.set(offset));
                 state.revision.set(signal.write_revision());
                 state.go_on_holding();
             }

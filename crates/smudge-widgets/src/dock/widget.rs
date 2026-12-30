@@ -8,7 +8,7 @@ use smudge_core::element::{
 use smudge_core::geometry::{Point, Rect};
 use smudge_core::hot;
 use smudge_core::paint::PaintOp;
-use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
+use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*, write_back};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Direction, Length, WritingDirection, pct, px};
 use smudge_core::tree::Dirty;
@@ -731,7 +731,7 @@ fn split_group(
         if current != synchronized {
             synchronized = current;
             if edited != current {
-                proxy.set(current);
+                write_back(|| proxy.set(current));
             }
         } else if edited != current {
             synchronized = edited;

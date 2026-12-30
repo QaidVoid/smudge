@@ -3687,7 +3687,7 @@ impl WidgetTree {
             }
         };
         preview_at.set(self.local_position(drag.source, position));
-        if !open.get() {
+        if !open.read(|open| *open) {
             open.set(true);
         }
         self.dnd = Some(drag);

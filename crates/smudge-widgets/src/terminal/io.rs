@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
-use smudge_core::reactive::{Owner, RwSignal, prelude::*};
+use smudge_core::reactive::{Owner, RwSignal, prelude::*, write_back};
 
 use super::emulator::{Emulator, Mouse};
 use super::grid::Place;
@@ -184,12 +184,12 @@ pub(super) struct Shared {
 }
 
 fn bump(signal: &RwSignal<u64>) {
-    signal.update(|count| *count = count.wrapping_add(1));
+    write_back(|| signal.update(|count| *count = count.wrapping_add(1)));
 }
 
 fn set(signal: &RwSignal<bool>, value: bool) {
     if signal.read(|now| *now) != value {
-        signal.set(value);
+        write_back(|| signal.set(value));
     }
 }
 

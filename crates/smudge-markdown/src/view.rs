@@ -13,7 +13,7 @@ use smudge_core::element::{
 use smudge_core::geometry::{Point, Rect, Size};
 use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
-use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*};
+use smudge_core::reactive::{Memo, Owner, RenderEffect, RwSignal, prelude::*, write_back};
 use smudge_core::semantics::{Announcer, Politeness, Role};
 use smudge_core::style::{Align, Display, Justify, Track, TrackSize, lh, pct, px};
 use smudge_core::theme::{SpaceToken, Spacing};
@@ -640,7 +640,7 @@ impl Jumps {
             let destination = accepted_destination.clone();
             move || {
                 if destination.get().is_none() && targets.with(|state| state.accepted.is_some()) {
-                    targets.update(Targets::cancel);
+                    write_back(|| targets.update(Targets::cancel));
                 }
             }
         });
@@ -854,9 +854,11 @@ impl Jumps {
             && self.accepted_destination.get() == Some(destination)
         {
             let active = Rc::new((destination, press));
-            self.targets.update(|state| {
-                state.mounting = None;
-                *state.query.get_mut() = Rc::downgrade(&active);
+            write_back(|| {
+                self.targets.update(|state| {
+                    state.mounting = None;
+                    *state.query.get_mut() = Rc::downgrade(&active);
+                });
             });
             return Some(active);
         }
