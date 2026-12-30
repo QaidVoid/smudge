@@ -168,6 +168,8 @@ An event about the surface that comes while there is none changes nothing. A siz
 
 `smudge_platform::embed` runs the same driver without a window system. Its backend is a list of requests that the host takes. Its panes have no presenter, because the pixels come with each frame, so the host's `render_cpu` takes the place of a redraw.
 
+`smudge_platform::kms` runs it on a bare display. Its presenter has two buffers of the graphics card and writes into the one that does not show, which it repairs from what both missed. A device has a descriptor only while the login manager says that it is active, so nothing can reach one that another session has. `tests/kms/run.py` shows an app on two virtual graphics cards and compares the pictures, the input and the console. It is no gate, so run it with the image of a kernel when you change that module.
+
 Each pane keeps the damage of its last three shown frames. A buffer of the age N gets the damage of its last N - 1 frames beside that of the new one. A frame enters this list only once the host said that it reached the screen, and the token that `render_cpu` returned says which frame the host means. A discarded frame hands its damage to the next one.
 
 Each of these frames also keeps its key and its moves. A buffer that is one or two frames old gets the pixels of a scroll moved, when the keys prove that it holds the frame before and that every frame since was shown. A discarded or unanswered frame is missing in that chain, and the damage is drawn instead.
