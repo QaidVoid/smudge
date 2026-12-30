@@ -28,6 +28,7 @@ Each name in this table is a value of `Capability`, and `commands::supports` tel
 | Lock the session, `SessionLock` | `ext_session_lock_manager_v1` | No | No | No | No | No |
 | Drag content into other apps, `DragOut` | Yes | Yes | No | No | No | No |
 | Drag a link to the original, `DragLink` | No | Yes | No | No | No | No |
+| Tell a display without a window system what a frame changed, `AtomicDamage` | No | No | No | No | No | No |
 
 These have no `Capability`:
 

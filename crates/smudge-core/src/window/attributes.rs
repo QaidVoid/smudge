@@ -431,6 +431,10 @@ pub enum Capability {
     ///
     /// X11 has it.
     DragLink,
+    /// Telling the display which parts of a frame changed, so that one that is slow to
+    /// reach or saves power takes only those. An app that runs on a bare display has it
+    /// where the driver of the graphics card does.
+    AtomicDamage,
 }
 
 impl std::fmt::Display for Capability {
@@ -458,6 +462,7 @@ impl std::fmt::Display for Capability {
             Capability::SessionLock => "locking the session",
             Capability::DragOut => "dragging something out of the app",
             Capability::DragLink => "dragging a link to something",
+            Capability::AtomicDamage => "telling the display what changed",
         })
     }
 }
