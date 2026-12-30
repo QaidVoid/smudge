@@ -69,6 +69,23 @@ pub fn close(id: u32) -> Result<(), String> {
     script(&["close", &id.to_string()]).map(drop)
 }
 
+/// Returns lines about how the system sees the program `id`, and writes what its
+/// threads do into the file `threads`. Only macOS has tools for it.
+pub fn state(id: u32, threads: &Path) -> Result<Vec<String>, String> {
+    if cfg!(windows) {
+        return Ok(Vec::new());
+    }
+    let id = id.to_string();
+    let mut lines = script(&["state", &id])?;
+    let mut times = Command::new("ps");
+    times.args(["-o", "state,%cpu,time", "-p", &id]);
+    lines.extend(Program::start(&mut times)?.finish(LIMIT)?);
+    let mut sample = Command::new("sample");
+    sample.args([&id, "2", "-mayDie", "-file"]).arg(threads);
+    Program::start(&mut sample)?.finish(LIMIT)?;
+    Ok(lines)
+}
+
 /// Writes the whole screen into the PNG file `path`.
 pub fn screenshot(path: &Path) -> Result<(), String> {
     if cfg!(windows) {

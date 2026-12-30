@@ -5,6 +5,7 @@
 //   shortcut <letter>   presses a letter with Command
 //   read-clipboard      prints the text on the clipboard
 //   write-clipboard <text>
+//   state <process>     tells whether a process is the active app
 //   close <process>     presses the close button of the window of a process
 import AppKit
 import CoreGraphics
@@ -85,9 +86,20 @@ func tellWindow(of process: Int) {
     print("about \(about)")
 }
 
+func tellState(of process: Int) {
+    let front = NSWorkspace.shared.frontmostApplication
+    print("in front is \(front?.localizedName ?? "nothing"), process \(front?.processIdentifier ?? 0)")
+    guard let app = NSRunningApplication(processIdentifier: pid_t(process)) else {
+        return print("the system knows no app of the process \(process)")
+    }
+    print("active \(app.isActive), launched \(app.isFinishedLaunching), policy \(app.activationPolicy.rawValue)")
+}
+
 switch CommandLine.arguments.dropFirst().first ?? "" {
 case "window":
     tellWindow(of: number(2))
+case "state":
+    tellState(of: number(2))
 case "press":
     press(CGPoint(x: number(2), y: number(3)))
 case "type":

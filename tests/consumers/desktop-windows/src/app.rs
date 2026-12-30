@@ -62,6 +62,7 @@ pub fn run(kind: &str) -> Result<(), PlatformError> {
             let size = commands::size();
             println!("size {} {}", size.width, size.height);
         });
+        RenderEffect::new(|| println!("focus {}", smudge::core::window::focused()));
         match field {
             Some(text) => text_field(text),
             None if behind => {

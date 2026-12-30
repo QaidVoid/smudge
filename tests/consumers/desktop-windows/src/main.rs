@@ -54,6 +54,7 @@ fn check(directory: PathBuf) -> Result<ExitCode, Box<dyn Error>> {
                 if let Err(error) = Shot::take(&directory.join(format!("{name}.png"))) {
                     println!("        no screenshot: {error}");
                 }
+                stage.tell(&directory.join(format!("{name}.txt")));
             }
         }
     }

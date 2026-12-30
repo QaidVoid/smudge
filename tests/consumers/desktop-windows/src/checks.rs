@@ -67,6 +67,19 @@ impl<'a> Stage<'a> {
         Ok(app)
     }
 
+    /// Tells what the app printed and how the system sees it, once a check failed. What
+    /// its threads do goes into the file `threads`.
+    pub fn tell(&mut self, threads: &Path) {
+        let Some(app) = &mut self.app else {
+            return;
+        };
+        println!("        the app printed {:?}", app.heard());
+        match desktop::state(app.id(), threads) {
+            Ok(lines) => lines.iter().for_each(|line| println!("        {line}")),
+            Err(error) => println!("        no state of the app: {error}"),
+        }
+    }
+
     /// Asks the app for something.
     fn ask(&mut self, line: &str) -> Result<(), String> {
         self.app.as_mut().ok_or("no app runs")?.ask(line)

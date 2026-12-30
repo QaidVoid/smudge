@@ -11,6 +11,8 @@ pub struct Program {
     child: Child,
     input: Option<ChildStdin>,
     lines: Receiver<String>,
+    /// The lines that somebody waited through.
+    heard: Vec<String>,
 }
 
 impl Program {
@@ -35,6 +37,7 @@ impl Program {
             child,
             input,
             lines,
+            heard: Vec::new(),
         })
     }
 
@@ -58,22 +61,29 @@ impl Program {
     /// Waits until the program prints `line`.
     pub fn wait_for(&mut self, line: &str, limit: Duration) -> Result<(), String> {
         let end = Instant::now() + limit;
-        let mut last = None;
         loop {
             match self.lines.recv_timeout(end - Instant::now().min(end)) {
-                Ok(found) if found == line => return Ok(()),
-                Ok(other) => last = Some(other),
+                Ok(found) => {
+                    let done = found == line;
+                    self.heard.push(found);
+                    if done {
+                        return Ok(());
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(format!(
-                        "no `{line}` within {} s, the last line was {last:?}",
-                        limit.as_secs()
-                    ));
+                    return Err(format!("no `{line}` within {} s", limit.as_secs()));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(format!("the program ended before `{line}`, see the log"));
                 }
             }
         }
+    }
+
+    /// Returns every line the program printed until now.
+    pub fn heard(&mut self) -> &[String] {
+        self.heard.extend(self.lines.try_iter());
+        &self.heard
     }
 
     /// Ends the input of the program, waits until it ends and returns the lines it
