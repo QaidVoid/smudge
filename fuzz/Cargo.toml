@@ -8,7 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(feature, values(\"a11y\"))"] }
 
 [dependencies]
 libfuzzer-sys = "0.4"
@@ -77,6 +77,13 @@ bench = false
 [[bin]]
 name = "stylesheet"
 path = "fuzz_targets/stylesheet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bus_message"
+path = "fuzz_targets/bus_message.rs"
 test = false
 doc = false
 bench = false

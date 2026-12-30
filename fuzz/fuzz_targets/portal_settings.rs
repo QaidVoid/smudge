@@ -5,17 +5,22 @@
 use libfuzzer_sys::fuzz_target;
 use smudge_core::geometry::Color;
 
-#[path = "../../crates/smudge-platform/src/color_scheme/dbus/body.rs"]
+#[path = "../../crates/smudge-platform/src/bus/settings.rs"]
 mod body;
+#[expect(dead_code, reason = "the bodies of settings need only a part of it")]
+#[path = "../../crates/smudge-platform/src/bus/wire.rs"]
+mod wire;
+
+use wire::In;
 
 use body::{ACCENT_COLOR, APPEARANCE, COLOR_SCHEME, CONTRAST, REDUCED_MOTION, Setting};
 
 fuzz_target!(|bytes: &[u8]| {
     for big in [false, true] {
-        let _ = body::change(bytes, big);
+        let _ = body::change(In::new(bytes, big));
         for key in [ACCENT_COLOR, COLOR_SCHEME, REDUCED_MOTION, CONTRAST] {
             for wrapped in [false, true] {
-                if let Some(setting) = body::reply(bytes, big, key, wrapped) {
+                if let Some(setting) = body::reply(In::new(bytes, big), key, wrapped) {
                     assert_eq!(setting.key(), key);
                 }
             }
@@ -74,7 +79,7 @@ fn check(
         wire.extend_from_slice(signature);
         wire.resize(wire.len().next_multiple_of(align), 0);
         wire.extend_from_slice(payload);
-        assert_eq!(body::reply(&wire, big, key, wrapped), expected);
+        assert_eq!(body::reply(In::new(&wire, big), key, wrapped), expected);
     }
     wire.clear();
     for text in [APPEARANCE, key] {
@@ -92,5 +97,5 @@ fn check(
     wire.extend_from_slice(signature);
     wire.resize(wire.len().next_multiple_of(align), 0);
     wire.extend_from_slice(payload);
-    assert_eq!(body::change(&wire, big), expected);
+    assert_eq!(body::change(In::new(&wire, big)), expected);
 }

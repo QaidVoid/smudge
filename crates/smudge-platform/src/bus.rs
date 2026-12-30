@@ -1,0 +1,443 @@
+//! The session bus and the bus of assistive technology, on one thread for the process.
+//!
+//! The thread sleeps until a bus or the app has news. It starts with the first service
+//! that needs a bus. It ends when there is no bus or nothing needs one any more, and the
+//! app goes on without it.
+
+use std::io::{Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use rustix::event::{PollFd, PollFlags, poll};
+
+use crate::color_scheme::Appearance;
+
+mod connection;
+mod settings;
+mod wire;
+
+use connection::Connection;
+pub(crate) use settings::Setting;
+use settings::{ACCENT_COLOR, APPEARANCE, COLOR_SCHEME, CONTRAST, REDUCED_MOTION};
+use wire::{CALL, ERROR, Head, Message, Out, RETURN, SIGNAL};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const SETTINGS: &str = "org.freedesktop.portal.Settings";
+const PALETTE: [&str; 3] = [COLOR_SCHEME, ACCENT_COLOR, CONTRAST];
+
+/// The rule that forwards the portal's settings changes. It names the portal as the
+/// sender, and the bus forwards a broadcast under such a rule only from the current owner
+/// of that name, so no signal of anybody else gets through, even while a portal replaces
+/// another.
+const SETTINGS_RULE: &str = "type='signal',interface='org.freedesktop.portal.Settings',\
+     member='SettingChanged',sender='org.freedesktop.portal.Desktop'";
+
+/// How often a setting is read again at most because a change raced the read.
+const AGAIN: u8 = 2;
+
+type Deliver<T> = Box<dyn FnMut(T) + Send>;
+
+/// What the app asks of the thread.
+pub(crate) enum Wish {
+    /// Reports the palette, now and whenever it changes.
+    Palette(u64, Deliver<Appearance>),
+    /// Reports whether the desktop asks for reduced motion, once it says so.
+    Motion(u64, Deliver<bool>),
+    /// Ends the reports of that number.
+    #[cfg(target_os = "linux")]
+    End(u64),
+}
+
+impl Wish {
+    /// Whether it only takes back an earlier one, which went with the thread that had it.
+    fn ends(&self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Wish::End(_) => true,
+            _ => false,
+        }
+    }
+}
+
+/// What waits for the thread, and the socket that wakes it.
+struct Post {
+    wishes: Vec<Wish>,
+    wake: UnixStream,
+}
+
+/// The way to a thread, with nothing in it once that ended.
+#[derive(Clone, Default)]
+struct Service(Arc<Mutex<Option<Post>>>);
+
+impl Service {
+    /// Starts the thread, which connects with `open` once a wish needs that. It begins
+    /// with `wish`.
+    fn start(open: fn() -> Option<Connection>, wish: Wish) -> std::io::Result<Service> {
+        let (wake, woken) = UnixStream::pair()?;
+        for side in [&wake, &woken] {
+            side.set_nonblocking(true)?;
+        }
+        let wishes = vec![wish];
+        let service = Service(Arc::new(Mutex::new(Some(Post { wishes, wake }))));
+        let own = service.clone();
+        std::thread::Builder::new()
+            .name("smudge-bus".into())
+            .spawn(move || Loop::new(open, woken, own).run())?;
+        Ok(service)
+    }
+
+    /// Hands `wish` to the thread, or back when that ended.
+    fn post(&self, wish: Wish) -> Result<(), Wish> {
+        let mut post = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(post) = &mut *post else {
+            return Err(wish);
+        };
+        post.wishes.push(wish);
+        // It fails only once so many wait that the thread wakes anyway.
+        let _ = post.wake.write(&[1]);
+        Ok(())
+    }
+}
+
+/// Hands `wish` to the thread, which starts when there is none.
+pub(crate) fn post(wish: Wish) {
+    static SERVICE: Mutex<Option<Service>> = Mutex::new(None);
+    let mut service = SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
+    let posted = match &*service {
+        Some(service) => service.post(wish),
+        None => Err(wish),
+    };
+    let Err(wish) = posted else {
+        return;
+    };
+    *service = None;
+    if wish.ends() {
+        return;
+    }
+    match Service::start(Connection::open_session, wish) {
+        Ok(started) => *service = Some(started),
+        Err(error) => {
+            let text = format!("the thread for the message bus could not start: {error}");
+            smudge_core::diagnostics::warn(&text);
+        }
+    }
+}
+
+/// A setting that the portal was asked for.
+#[derive(Clone, Copy)]
+struct Ask {
+    key: &'static str,
+    /// Whether it was asked in the way of the first portals.
+    old: bool,
+    /// Whether a change arrived since then.
+    raced: bool,
+    /// How often it may be read again.
+    again: u8,
+}
+
+/// What the answer to a call is for.
+enum Asked {
+    Setting(Ask),
+}
+
+impl Asked {
+    fn setting(&mut self) -> Option<&mut Ask> {
+        match self {
+            Asked::Setting(ask) => Some(ask),
+        }
+    }
+}
+
+struct Loop {
+    open: fn() -> Option<Connection>,
+    woken: UnixStream,
+    service: Service,
+    session: Option<Connection>,
+    follows_settings: bool,
+    asked: Vec<(u32, Asked)>,
+    palettes: Vec<(u64, Deliver<Appearance>)>,
+    motions: Vec<(u64, Deliver<bool>)>,
+    appearance: Appearance,
+}
+
+impl Loop {
+    fn new(open: fn() -> Option<Connection>, woken: UnixStream, service: Service) -> Loop {
+        Loop {
+            open,
+            woken,
+            service,
+            session: None,
+            follows_settings: false,
+            asked: Vec::new(),
+            palettes: Vec::new(),
+            motions: Vec::new(),
+            appearance: Appearance::default(),
+        }
+    }
+
+    /// Serves until it is done.
+    fn run(mut self) {
+        loop {
+            while let Some(wishes) = self.wishes() {
+                for wish in wishes {
+                    self.grant(wish);
+                }
+            }
+            let done = self.is_done();
+            if self.session.as_mut().is_some_and(|bus| !bus.flush()) {
+                self.lose();
+            }
+            if done || !self.sleep() {
+                return;
+            }
+            self.hear();
+        }
+    }
+
+    /// Whether there is no session bus or nobody to report to.
+    fn is_done(&self) -> bool {
+        let idle = self.palettes.is_empty() && self.motions.is_empty();
+        idle || self.session.is_none()
+    }
+
+    /// Takes the wishes that wait. When there are none and the thread is done, nothing
+    /// can wait any more from then on.
+    fn wishes(&self) -> Option<Vec<Wish>> {
+        let mut post = self
+            .service
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let wishes = std::mem::take(&mut post.as_mut()?.wishes);
+        if !wishes.is_empty() {
+            return Some(wishes);
+        }
+        if self.is_done() {
+            *post = None;
+        }
+        None
+    }
+
+    /// Sleeps until there is news. Returns whether that is possible.
+    fn sleep(&mut self) -> bool {
+        let own = PollFd::from_borrowed_fd(self.woken.as_fd(), PollFlags::IN);
+        let idle = self.woken.as_fd();
+        let mut fds = [own, watch(self.session.as_ref(), idle)];
+        let slept = poll(&mut fds, None);
+        while self.woken.read(&mut [0; 64]).is_ok_and(|count| count == 64) {}
+        matches!(slept, Ok(_) | Err(rustix::io::Errno::INTR))
+    }
+
+    /// Connects to the session bus if nobody did, and hands it to `ask`.
+    fn with_session(&mut self, ask: impl FnOnce(&mut Loop, &mut Connection)) -> bool {
+        let Some(mut bus) = self.session.take().or_else(self.open) else {
+            return false;
+        };
+        ask(self, &mut bus);
+        self.session = Some(bus);
+        true
+    }
+
+    fn grant(&mut self, wish: Wish) {
+        match wish {
+            Wish::Palette(id, mut deliver) => {
+                let asks = self.with_session(|this, bus| this.follow_settings(bus, &PALETTE));
+                if !asks {
+                    deliver(self.appearance);
+                }
+                self.palettes.push((id, deliver));
+            }
+            Wish::Motion(id, deliver) => {
+                self.with_session(|this, bus| this.follow_settings(bus, &[REDUCED_MOTION]));
+                self.motions.push((id, deliver));
+            }
+            #[cfg(target_os = "linux")]
+            Wish::End(id) => {
+                self.palettes.retain(|(own, _)| *own != id);
+                self.motions.retain(|(own, _)| *own != id);
+            }
+        }
+    }
+
+    fn follow_settings(&mut self, bus: &mut Connection, keys: &[&'static str]) {
+        if !std::mem::replace(&mut self.follows_settings, true) {
+            bus.follow(SETTINGS_RULE);
+        }
+        for key in keys {
+            self.read(
+                bus,
+                Ask {
+                    key,
+                    old: false,
+                    raced: false,
+                    again: AGAIN,
+                },
+            );
+        }
+    }
+
+    /// Asks the portal for a setting.
+    fn read(&mut self, bus: &mut Connection, ask: Ask) {
+        let mut body = Out::default();
+        body.str(APPEARANCE);
+        body.str(ask.key);
+        let head = Head {
+            kind: CALL,
+            path: PORTAL_PATH,
+            interface: SETTINGS,
+            member: if ask.old { "Read" } else { "ReadOne" },
+            to: PORTAL,
+            signature: "ss",
+            ..Head::default()
+        };
+        let serial = bus.send(head, &body);
+        self.asked.push((serial, Asked::Setting(ask)));
+    }
+
+    fn hear(&mut self) {
+        let Some(mut bus) = self.session.take() else {
+            return;
+        };
+        let open = bus.receive();
+        if bus.each(|bus, message| self.take(bus, message)) && open {
+            self.session = Some(bus);
+        } else {
+            self.lose();
+        }
+    }
+
+    /// Goes on without the session bus. What it told stays, which is the honest answer on
+    /// a machine with none.
+    fn lose(&mut self) {
+        self.session = None;
+        self.follows_settings = false;
+        let waited = !self.is_settled();
+        self.asked.clear();
+        if waited {
+            self.report_palette();
+        }
+    }
+
+    fn take(&mut self, bus: &mut Connection, message: &Message<'_>) {
+        match message.kind {
+            RETURN | ERROR => {
+                let at = self
+                    .asked
+                    .iter()
+                    .position(|(own, _)| *own == message.answers);
+                if let Some(at) = at {
+                    let (_, asked) = self.asked.swap_remove(at);
+                    self.learn(bus, message, asked);
+                }
+            }
+            // The portal only broadcasts, so a signal that names this side as its
+            // destination is of somebody else, whatever the rule says.
+            SIGNAL if message.interface == SETTINGS && message.to.is_empty() => {
+                if message.member == "SettingChanged"
+                    && message.path == PORTAL_PATH
+                    && message.signature == "ssv"
+                    && let Some(setting) = settings::change(message.body())
+                {
+                    self.change(setting);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn change(&mut self, setting: Setting) {
+        for (_, asked) in &mut self.asked {
+            if let Some(ask) = asked.setting() {
+                ask.raced |= ask.key == setting.key();
+            }
+        }
+        if !self.appearance.update(setting) {
+            self.report_motion(setting);
+        } else if self.is_settled() {
+            self.report_palette();
+        }
+    }
+
+    fn learn(&mut self, bus: &mut Connection, message: &Message<'_>, asked: Asked) {
+        match asked {
+            Asked::Setting(ask) => self.learn_setting(bus, message, ask),
+        }
+    }
+
+    /// Settles a setting that was read, or reads it again.
+    ///
+    /// A change that arrives while a read waits may come from the portal that answers or
+    /// from one that replaced it, and the bus orders only what one sender sends. A read
+    /// that follows goes to whoever is the portal then, so its answer settles the race.
+    /// When a read fails or every one raced a change, the last change is the value to go
+    /// by. A portal announces a change before it answers with it, so that change is no
+    /// older than what the portal answered.
+    fn learn_setting(&mut self, bus: &mut Connection, message: &Message<'_>, ask: Ask) {
+        let value = (message.kind == RETURN && message.signature == "v")
+            .then(|| settings::reply(message.body(), ask.key, ask.old))
+            .flatten();
+        match value {
+            None if !ask.old => return self.read(bus, Ask { old: true, ..ask }),
+            Some(_) if ask.raced && ask.again > 0 => {
+                let again = ask.again - 1;
+                return self.read(
+                    bus,
+                    Ask {
+                        old: false,
+                        raced: false,
+                        again,
+                        ..ask
+                    },
+                );
+            }
+            Some(setting) if !ask.raced && !self.appearance.update(setting) => {
+                self.report_motion(setting);
+            }
+            _ => {}
+        }
+        if ask.key != REDUCED_MOTION && self.is_settled() {
+            self.report_palette();
+        }
+    }
+
+    /// Returns whether no part of the palette is still asked for.
+    fn is_settled(&self) -> bool {
+        let waits =
+            |asked: &Asked| matches!(asked, Asked::Setting(ask) if ask.key != REDUCED_MOTION);
+        !self.asked.iter().any(|(_, asked)| waits(asked))
+    }
+
+    fn report_palette(&mut self) {
+        for (_, deliver) in &mut self.palettes {
+            deliver(self.appearance);
+        }
+    }
+
+    fn report_motion(&mut self, setting: Setting) {
+        if let Setting::Motion(value) = setting {
+            for (_, deliver) in &mut self.motions {
+                deliver(crate::color_scheme::reduced_of(value));
+            }
+        }
+    }
+}
+
+/// Watches `bus` for news and for room for what waits. Without a bus it watches `idle` for
+/// nothing.
+fn watch<'a>(bus: Option<&'a Connection>, idle: BorrowedFd<'a>) -> PollFd<'a> {
+    let Some(bus) = bus else {
+        return PollFd::from_borrowed_fd(idle, PollFlags::empty());
+    };
+    let writes = if bus.is_waiting() {
+        PollFlags::OUT
+    } else {
+        PollFlags::empty()
+    };
+    PollFd::from_borrowed_fd(bus.as_fd(), PollFlags::IN | writes)
+}
+
+#[cfg(test)]
+#[path = "bus_tests.rs"]
+mod tests;

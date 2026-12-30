@@ -108,6 +108,18 @@ pub mod backend;
 mod bell;
 #[cfg(all(
     feature = "_window",
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
+))]
+mod bus;
+#[cfg(all(
+    feature = "_window",
     not(any(target_arch = "wasm32", target_os = "android")),
     any(feature = "wayland", not(target_os = "linux"))
 ))]
