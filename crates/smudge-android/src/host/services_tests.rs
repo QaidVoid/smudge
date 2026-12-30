@@ -417,11 +417,11 @@ fn a_page_with_a_limit_waits_only_where_the_display_is_faster() {
     let (mut phone, _) = reader();
     phone.app(|| ());
     assert!(!phone.asks(wire::LIMITED));
-    let page = phone.app(|| window::limit_frame_rate(60.0));
+    let page = phone.app(|| window::limit_frame_rate(1.0));
     assert!(phone.asks(wire::LIMITED));
     let app = phone.host.app.as_mut().expect("an app");
     app.app().set_tick(|_| {});
-    for (rate, waits) in [(60.0, false), (120.0, true), (59.94, false)] {
+    for (rate, waits) in [(1.0, false), (2.0, true), (1.005, false)] {
         phone.host.refresh_rate(rate);
         phone.host.canvas.redraw.set(true);
         phone.host.frame(1, 0);

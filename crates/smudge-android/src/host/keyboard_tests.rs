@@ -36,6 +36,8 @@ const DELETE_KEY: i32 = 67;
 /// that the tests give, so the time between two taps is the one they say, however
 /// slow the machine is.
 const LATER: i64 = 3_600_000_000_000;
+/// How many frames an app may draw before it rests.
+const MOST_FRAMES: u32 = 500;
 
 fn log(text: &str) {
     LOG.with_borrow_mut(|log| log.push(String::from(text)));
@@ -148,7 +150,10 @@ impl Phone {
     fn refresh(&mut self) -> i32 {
         self.host.woke();
         let mut asked = self.header(wire::REQUESTS);
+        let mut frames = 0;
         while self.asks(wire::FRAME) {
+            assert!(frames < MOST_FRAMES, "each frame asks for another one");
+            frames += 1;
             self.time += 16_000_000;
             self.host.frame(1, self.time);
             asked |= self.header(wire::REQUESTS);
