@@ -78,19 +78,6 @@ impl Backend {
     /// whether it may.
     fn start_drag(&self, out: &DragOut) -> bool {
         match self {
-            #[cfg(all(
-                feature = "wayland",
-                unix,
-                not(any(
-                    target_os = "linux",
-                    target_os = "redox",
-                    target_family = "wasm",
-                    target_os = "android",
-                    target_os = "ios",
-                    target_os = "macos"
-                ))
-            ))]
-            Backend::Winit(window) => window.start_drag(out),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.start_drag(out),
             #[cfg(all(feature = "x11", target_os = "linux"))]
@@ -109,19 +96,6 @@ impl Backend {
     /// Shows `icon` beside the pointer for as long as the drag goes on.
     fn show_drag(&self, icon: &DragIcon) {
         match self {
-            #[cfg(all(
-                feature = "wayland",
-                unix,
-                not(any(
-                    target_os = "linux",
-                    target_os = "redox",
-                    target_family = "wasm",
-                    target_os = "android",
-                    target_os = "ios",
-                    target_os = "macos"
-                ))
-            ))]
-            Backend::Winit(window) => window.show_drag(icon),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.show_drag(icon),
             #[cfg(all(feature = "x11", target_os = "linux"))]
@@ -140,19 +114,6 @@ impl Backend {
     /// Takes the drag back from the window system.
     fn end_drag(&self) {
         match self {
-            #[cfg(all(
-                feature = "wayland",
-                unix,
-                not(any(
-                    target_os = "linux",
-                    target_os = "redox",
-                    target_family = "wasm",
-                    target_os = "android",
-                    target_os = "ios",
-                    target_os = "macos"
-                ))
-            ))]
-            Backend::Winit(window) => window.end_drag(),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
             Backend::Layer(window) => window.end_drag(),
             #[cfg(all(feature = "x11", target_os = "linux"))]

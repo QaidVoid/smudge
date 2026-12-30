@@ -979,12 +979,12 @@ What reaches the app depends on the system:
 |---|---|---|---|---|
 | Linux on Wayland | Touch | `InputEvent::Pinch` | Wheel with two fingers, `InputEvent::Pan` with more | As a pen, with pressure and tilt |
 | Linux on X11 | Touch | Not reported | Wheel | As a pen, with pressure and tilt |
-| Windows | Touch, with pressure if the device has it | Not reported | Wheel | As a finger, with pressure |
+| Windows | Touch, with pressure if the device has it | Not reported | Wheel | As a pen, with pressure and tilt. Its eraser presses like the tip |
 | macOS | No touch screens | `InputEvent::Pinch` | Wheel | As the mouse |
-| Web | Touch, with pressure if the browser has it | Not reported | Wheel | As the mouse |
+| Web | Touch, with pressure if the browser has it | Not reported | Wheel | As a pen, with the pressure and tilt that the browser has |
 | Android | Touch, with pressure | As two fingers on a touch screen | As two fingers on a touch screen | As a pen, with pressure and tilt |
 
-`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app on Wayland hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. Only Android and Linux report a pen as a pen. Elsewhere `PointerKind::Pen` reaches an app only from events that it or its [host program](./embedding#input-and-focus) builds.
+`InputEvent::Pan` is for systems that report a pan apart from the wheel, as an app on Wayland hears of a swipe with three fingers. Many compositors keep such a swipe for themselves. On macOS and the BSDs `PointerKind::Pen` reaches an app only from events that it or its [host program](./embedding#input-and-focus) builds.
 
 Every pointer variant of `InputEvent` has a `pointer` field. Code that builds events of the mouse calls `InputEvent::pointer_moved`, `pointer_down`, `pointer_up` and `pointer_left`. Code that matches them ends the pattern with `..`:
 

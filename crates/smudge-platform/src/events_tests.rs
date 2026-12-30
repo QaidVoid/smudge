@@ -1,11 +1,13 @@
 //! Tests for the translation of windowing system events into input events.
 //!
-//! Most winit events cannot be constructed outside winit, so key and modifier
-//! translation is tested on the pure functions, and the events winit does
-//! allow constructing go through the translator itself.
+//! Key events cannot be constructed outside winit, so key and modifier translation
+//! is tested on the pure functions, and everything else goes through the translator
+//! itself.
 
 use std::cell::Cell;
+use std::io;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dpi::PhysicalPosition;
 use smudge_core::app::{App, AppConfig, RepaintMode};
@@ -19,13 +21,38 @@ use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{text_area, text_input};
+use winit::data_transfer::{DataTransferId, TransferType, TypeHint, TypedData};
 use winit::event::{
-    DeviceId, ElementState, Force, Ime, MouseButton, MouseScrollDelta, Touch, TouchPhase,
-    WindowEvent,
+    ButtonSource, ElementState, FingerId, Force, Ime, MouseButton, MouseScrollDelta,
+    PointerKind as From, PointerSource, ScrollSource, TabletToolButton, TabletToolData,
+    TabletToolKind, TabletToolTilt, TouchPhase, WindowEvent,
 };
+use winit::event_loop::AsyncRequestSerial;
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey};
 
 use super::{EventTranslator, key_name, translate_modifiers};
+
+/// The mouse at the physical position (`x`, `y`).
+fn cursor(x: f64, y: f64) -> WindowEvent {
+    WindowEvent::PointerMoved {
+        device_id: None,
+        position: PhysicalPosition::new(x, y),
+        primary: true,
+        source: PointerSource::Mouse,
+    }
+}
+
+/// `button` that goes down at the physical position (`x`, `y`).
+fn pressed(button: ButtonSource, x: f64, y: f64) -> WindowEvent {
+    WindowEvent::PointerButton {
+        device_id: None,
+        state: ElementState::Pressed,
+        position: PhysicalPosition::new(x, y),
+        primary: true,
+        button,
+        is_macos_activation_click: false,
+    }
+}
 
 /// Sends `event` through `translator` into `harness` and returns how many
 /// input events it became.
@@ -147,10 +174,7 @@ fn an_input_method_that_stops_after_a_focus_change_leaves_the_next_editor_alone(
 #[test]
 fn cursor_position_at_scale_two_is_logical() {
     let mut translator = EventTranslator::new();
-    let event = WindowEvent::CursorMoved {
-        device_id: DeviceId::dummy(),
-        position: PhysicalPosition::new(20.0, 40.0),
-    };
+    let event = cursor(20.0, 40.0);
 
     let translated = translator.translate(&event, 2.0);
 
@@ -164,9 +188,10 @@ fn cursor_position_at_scale_two_is_logical() {
 fn a_line_wheel_delta_becomes_logical_pixels_positive_for_scrolling_down() {
     let mut translator = EventTranslator::new();
     let event = WindowEvent::MouseWheel {
-        device_id: DeviceId::dummy(),
+        device_id: None,
         delta: MouseScrollDelta::LineDelta(0.0, 3.0),
         phase: TouchPhase::Moved,
+        source: ScrollSource::Unknown,
     };
 
     let translated = translator.translate(&event, 1.0);
@@ -183,9 +208,10 @@ fn a_line_wheel_delta_becomes_logical_pixels_positive_for_scrolling_down() {
 fn a_pixel_wheel_delta_loses_the_scale_and_is_positive_for_scrolling_down() {
     let mut translator = EventTranslator::new();
     let event = WindowEvent::MouseWheel {
-        device_id: DeviceId::dummy(),
+        device_id: None,
         delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(40.0, -20.0)),
         phase: TouchPhase::Moved,
+        source: ScrollSource::Unknown,
     };
 
     let translated = translator.translate(&event, 2.0);
@@ -199,67 +225,38 @@ fn a_pixel_wheel_delta_loses_the_scale_and_is_positive_for_scrolling_down() {
 }
 
 #[test]
-fn a_button_press_carries_the_last_cursor_position() {
+fn every_mouse_button_reaches_the_app_where_it_was_pressed() {
     let mut translator = EventTranslator::new();
-    let moved = WindowEvent::CursorMoved {
-        device_id: DeviceId::dummy(),
-        position: PhysicalPosition::new(10.0, 12.0),
-    };
-    translator.translate(&moved, 2.0);
-    let pressed = WindowEvent::MouseInput {
-        device_id: DeviceId::dummy(),
-        state: ElementState::Pressed,
-        button: MouseButton::Left,
-    };
-
-    let translated = translator.translate(&pressed, 2.0);
-
-    assert_eq!(
-        translated,
-        Some(InputEvent::pointer_down(
-            Point { x: 5.0, y: 6.0 },
-            PointerButton::Primary
-        ))
-    );
-}
-
-#[test]
-fn a_button_press_without_a_cursor_position_is_dropped() {
-    let mut translator = EventTranslator::new();
-    let pressed = WindowEvent::MouseInput {
-        device_id: DeviceId::dummy(),
-        state: ElementState::Pressed,
-        button: MouseButton::Left,
-    };
-
-    assert_eq!(translator.translate(&pressed, 1.0), None);
-}
-
-#[test]
-fn every_mouse_button_reaches_the_app() {
-    let mut translator = EventTranslator::new();
-    let moved = WindowEvent::CursorMoved {
-        device_id: DeviceId::dummy(),
-        position: PhysicalPosition::new(1.0, 1.0),
-    };
-    translator.translate(&moved, 1.0);
     for (button, expected) in [
+        (MouseButton::Left, PointerButton::Primary),
         (MouseButton::Right, PointerButton::Secondary),
         (MouseButton::Middle, PointerButton::Middle),
         (MouseButton::Back, PointerButton::Back),
         (MouseButton::Forward, PointerButton::Forward),
-        (MouseButton::Other(8), PointerButton::Other(8)),
+        (MouseButton::Button8, PointerButton::Other(7)),
     ] {
-        let pressed = WindowEvent::MouseInput {
-            device_id: DeviceId::dummy(),
-            state: ElementState::Pressed,
-            button,
-        };
         assert_eq!(
-            translator.translate(&pressed, 1.0),
-            Some(InputEvent::pointer_down(Point { x: 1.0, y: 1.0 }, expected))
+            translator.translate(&pressed(button.into(), 10.0, 12.0), 2.0),
+            Some(InputEvent::pointer_down(Point { x: 5.0, y: 6.0 }, expected))
         );
     }
+}
+
+#[test]
+fn a_pointer_that_comes_in_moves_to_where_it_does() {
+    let entered = |kind| WindowEvent::PointerEntered {
+        device_id: None,
+        position: PhysicalPosition::new(20.0, 40.0),
+        primary: true,
+        kind,
+    };
+    let mut translator = EventTranslator::new();
+    assert_eq!(
+        translator.translate(&entered(From::Mouse), 2.0),
+        Some(InputEvent::pointer_moved(Point { x: 10.0, y: 20.0 }))
+    );
+    let finger = From::Touch(FingerId::from_raw(1));
+    assert_eq!(translator.translate(&entered(finger), 2.0), None);
 }
 
 #[test]
@@ -268,8 +265,11 @@ fn the_pointer_leaving_the_window_is_an_event() {
 
     assert_eq!(
         translator.translate(
-            &WindowEvent::CursorLeft {
-                device_id: DeviceId::dummy()
+            &WindowEvent::PointerLeft {
+                device_id: None,
+                position: None,
+                primary: true,
+                kind: From::Mouse,
             },
             1.0
         ),
@@ -316,7 +316,7 @@ fn keys_translate_by_meaning() {
 
 #[test]
 fn modifiers_translate_bit_for_bit() {
-    let state = ModifiersState::SHIFT | ModifiersState::CONTROL | ModifiersState::SUPER;
+    let state = ModifiersState::SHIFT | ModifiersState::CONTROL | ModifiersState::META;
 
     assert_eq!(
         translate_modifiers(state),
@@ -343,203 +343,149 @@ fn a_modifiers_change_reaches_the_app_as_its_own_event() {
     );
 }
 
-#[test]
-fn hovered_files_of_one_drag_gather_into_one_hover() {
-    let mut translator = EventTranslator::new();
+/// What another app gives of a drag: the URIs, or `None` while more is to come.
+#[derive(Debug)]
+struct Given(Option<Vec<String>>);
 
-    for name in ["/tmp/a.txt", "/tmp/b.txt"] {
-        assert!(
-            translator
-                .window_event(&WindowEvent::HoveredFile(name.into()), 1.0)
-                .is_empty()
-        );
+impl TypedData for Given {
+    fn type_(&self) -> &dyn TransferType {
+        &TypeHint::UriList
     }
 
-    assert_eq!(
-        translator.flush(),
-        Some(InputEvent::FileHovered {
-            files: vec![
-                DroppedFile::from_path("/tmp/a.txt"),
-                DroppedFile::from_path("/tmp/b.txt")
-            ],
-            position: Point { x: 0.0, y: 0.0 },
-        })
-    );
-    assert_eq!(translator.flush(), None);
+    fn try_read(&self) -> Option<Box<dyn io::BufRead>> {
+        None
+    }
+
+    fn try_as_uris(&self) -> io::Result<Vec<String>> {
+        self.0.clone().ok_or(io::ErrorKind::WouldBlock.into())
+    }
+
+    fn try_as_string(&self) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+const DRAG: DataTransferId = DataTransferId::from_raw(7);
+
+fn drag_entered(at: Option<(f64, f64)>) -> WindowEvent {
+    WindowEvent::DragEntered {
+        id: DRAG,
+        position: at.map(Into::into),
+    }
+}
+
+fn dragged_to(id: DataTransferId, at: (f64, f64)) -> WindowEvent {
+    WindowEvent::DragPosition {
+        id,
+        position: at.into(),
+        proposed_action: None,
+    }
+}
+
+fn dropped() -> WindowEvent {
+    WindowEvent::DragDropped {
+        id: DRAG,
+        proposed_action: None,
+    }
+}
+
+fn given(uris: Option<&[&str]>) -> WindowEvent {
+    let uris = uris.map(|uris| uris.iter().copied().map(String::from).collect());
+    WindowEvent::DataTransferReceived {
+        id: DRAG,
+        serial: AsyncRequestSerial::get(),
+        value: Arc::new(Given(uris)),
+    }
+}
+
+/// The URI and the file of one path that the system the test runs on can have.
+fn a_file() -> (&'static str, DroppedFile) {
+    if cfg!(windows) {
+        return (
+            "file:///C:/a%20b.txt",
+            DroppedFile::from_path("C:\\a b.txt"),
+        );
+    }
+    (
+        "file:///home/a%20b.txt",
+        DroppedFile::from_path("/home/a b.txt"),
+    )
+}
+
+fn hovered(files: &[DroppedFile], x: f32, y: f32) -> InputEvent {
+    InputEvent::FileHovered {
+        files: files.to_vec(),
+        position: Point { x, y },
+    }
 }
 
 #[test]
-fn dropped_files_of_one_drag_gather_into_one_drop() {
+fn a_drag_of_files_hovers_and_drops_where_it_is() {
+    let (uri, file) = a_file();
+    let files = [file];
     let mut translator = EventTranslator::new();
-
-    for name in ["/tmp/a.txt", "/tmp/b.txt"] {
-        assert!(
-            translator
-                .window_event(&WindowEvent::DroppedFile(name.into()), 1.0)
-                .is_empty()
-        );
-    }
-
+    let mut hear = |event| translator.window_event(&event, 2.0);
     assert_eq!(
-        translator.flush(),
-        Some(InputEvent::FileDropped {
-            files: vec![
-                DroppedFile::from_path("/tmp/a.txt"),
-                DroppedFile::from_path("/tmp/b.txt")
-            ],
-            position: Point { x: 0.0, y: 0.0 },
-        })
+        hear(drag_entered(Some((20.0, 40.0)))),
+        [hovered(&[], 10.0, 20.0)]
     );
-}
-
-#[test]
-fn a_drag_interrupted_by_another_event_reports_before_it() {
-    let mut translator = EventTranslator::new();
-    let moved = WindowEvent::CursorMoved {
-        device_id: DeviceId::dummy(),
-        position: PhysicalPosition::new(30.0, 40.0),
+    assert_eq!(hear(given(None)), []);
+    assert_eq!(hear(given(Some(&[uri]))), [hovered(&files, 10.0, 20.0)]);
+    assert_eq!(hear(dragged_to(DRAG, (20.0, 40.0))), [], "it did not move");
+    assert_eq!(
+        hear(dragged_to(DRAG, (30.0, 40.0))),
+        [hovered(&files, 15.0, 20.0)]
+    );
+    let dropped_files = InputEvent::FileDropped {
+        files: files.to_vec(),
+        position: Point { x: 15.0, y: 20.0 },
     };
-
-    translator
-        .window_event(&WindowEvent::HoveredFile("/tmp/a.txt".into()), 1.0)
-        .is_empty();
-
-    let translated = translator.window_event(&moved, 1.0);
-
-    assert_eq!(
-        translated,
-        vec![
-            InputEvent::FileHovered {
-                files: vec![DroppedFile::from_path("/tmp/a.txt")],
-                position: Point { x: 0.0, y: 0.0 },
-            },
-            InputEvent::pointer_moved(Point { x: 30.0, y: 40.0 }),
-        ]
-    );
-    assert_eq!(translator.flush(), None);
+    assert_eq!(hear(dropped()), [dropped_files]);
+    assert_eq!(hear(WindowEvent::DragLeft { id: DRAG }), [], "it is over");
 }
 
 #[test]
-fn a_drop_after_a_reported_hover_reports_the_hover_first() {
+fn a_drag_hovers_once_its_place_is_known() {
     let mut translator = EventTranslator::new();
-
-    translator
-        .window_event(&WindowEvent::HoveredFile("/tmp/a.txt".into()), 1.0)
-        .is_empty();
-    assert_eq!(
-        translator.flush(),
-        Some(InputEvent::FileHovered {
-            files: vec![DroppedFile::from_path("/tmp/a.txt")],
-            position: Point { x: 0.0, y: 0.0 },
-        })
-    );
-
-    translator
-        .window_event(&WindowEvent::DroppedFile("/tmp/a.txt".into()), 1.0)
-        .is_empty();
-
-    assert_eq!(
-        translator.flush(),
-        Some(InputEvent::FileDropped {
-            files: vec![DroppedFile::from_path("/tmp/a.txt")],
-            position: Point { x: 0.0, y: 0.0 },
-        })
-    );
-    assert_eq!(translator.flush(), None);
+    let mut hear = |event| translator.window_event(&event, 1.0);
+    assert_eq!(hear(drag_entered(None)), []);
+    assert_eq!(hear(dragged_to(DRAG, (0.0, 0.0))), [hovered(&[], 0.0, 0.0)]);
 }
 
 #[test]
-fn a_cancellation_of_an_unreported_hover_reaches_no_app() {
+fn files_that_arrive_after_the_drop_are_dropped_then() {
+    let (uri, file) = a_file();
     let mut translator = EventTranslator::new();
-
-    translator
-        .window_event(&WindowEvent::HoveredFile("/tmp/a.txt".into()), 1.0)
-        .is_empty();
-
-    assert!(
-        translator
-            .window_event(&WindowEvent::HoveredFileCancelled, 1.0)
-            .is_empty()
-    );
-    assert_eq!(translator.flush(), None);
+    let mut hear = |event| translator.window_event(&event, 1.0);
+    hear(drag_entered(Some((3.0, 4.0))));
+    assert_eq!(hear(dropped()), []);
+    let dropped_files = InputEvent::FileDropped {
+        files: vec![file],
+        position: Point { x: 3.0, y: 4.0 },
+    };
+    assert_eq!(hear(given(Some(&[uri]))), [dropped_files]);
 }
 
 #[test]
-fn a_reported_hover_hears_its_cancellation() {
+fn a_drag_that_leaves_or_has_no_file_ends_the_hover() {
     let mut translator = EventTranslator::new();
-
-    translator
-        .window_event(&WindowEvent::HoveredFile("/tmp/a.txt".into()), 1.0)
-        .is_empty();
-    assert!(translator.flush().is_some());
-
+    let mut hear = |event| translator.window_event(&event, 1.0);
+    hear(drag_entered(Some((3.0, 4.0))));
+    let other = DataTransferId::from_raw(8);
     assert_eq!(
-        translator.window_event(&WindowEvent::HoveredFileCancelled, 1.0),
+        hear(WindowEvent::DragLeft { id: other }),
+        [],
+        "that is another drag"
+    );
+    assert_eq!(
+        hear(WindowEvent::DragLeft { id: DRAG }),
         [InputEvent::FileHoverCancelled]
     );
-}
+    assert_eq!(hear(dragged_to(DRAG, (5.0, 5.0))), []);
 
-#[test]
-fn a_drop_in_the_same_batch_reports_the_hover_before_it() {
-    let mut translator = EventTranslator::new();
-
-    translator
-        .window_event(&WindowEvent::HoveredFile("/tmp/a.txt".into()), 1.0)
-        .is_empty();
-    let translated = translator.window_event(&WindowEvent::DroppedFile("/tmp/a.txt".into()), 1.0);
-
-    assert_eq!(
-        translated,
-        [InputEvent::FileHovered {
-            files: vec![DroppedFile::from_path("/tmp/a.txt")],
-            position: Point { x: 0.0, y: 0.0 },
-        }]
-    );
-    assert_eq!(
-        translator.flush(),
-        Some(InputEvent::FileDropped {
-            files: vec![DroppedFile::from_path("/tmp/a.txt")],
-            position: Point { x: 0.0, y: 0.0 },
-        })
-    );
-}
-
-#[test]
-fn a_cancellation_after_a_reported_drop_reaches_no_app() {
-    let mut translator = EventTranslator::new();
-
-    translator
-        .window_event(&WindowEvent::DroppedFile("/tmp/a.txt".into()), 1.0)
-        .is_empty();
-    assert!(translator.flush().is_some());
-
-    assert!(
-        translator
-            .window_event(&WindowEvent::HoveredFileCancelled, 1.0)
-            .is_empty()
-    );
-}
-
-#[test]
-fn a_drop_reports_at_the_last_pointer_position() {
-    let mut translator = EventTranslator::new();
-    let moved = WindowEvent::CursorMoved {
-        device_id: DeviceId::dummy(),
-        position: PhysicalPosition::new(90.0, 120.0),
-    };
-    translator.window_event(&moved, 3.0).is_empty();
-
-    translator
-        .window_event(&WindowEvent::DroppedFile("/tmp/a.txt".into()), 3.0)
-        .is_empty();
-
-    assert_eq!(
-        translator.flush(),
-        Some(InputEvent::FileDropped {
-            files: vec![DroppedFile::from_path("/tmp/a.txt")],
-            position: Point { x: 30.0, y: 40.0 },
-        })
-    );
+    hear(drag_entered(Some((3.0, 4.0))));
+    hear(given(Some(&["https://example.com/a.txt"])));
+    assert_eq!(hear(dropped()), [InputEvent::FileHoverCancelled]);
 }
 
 #[test]
@@ -570,14 +516,35 @@ fn a_forgotten_composition_is_not_cleared_when_the_input_method_stops() {
 }
 
 /// A touch event of the finger the device calls `id`, at `x`.
-fn touch(id: u64, phase: TouchPhase, x: f64) -> WindowEvent {
-    WindowEvent::Touch(Touch {
-        device_id: DeviceId::dummy(),
-        phase,
-        location: PhysicalPosition::new(x, 40.0),
-        force: Some(Force::Normalized(0.5)),
-        id,
-    })
+fn touch(id: usize, phase: TouchPhase, x: f64) -> WindowEvent {
+    let finger_id = FingerId::from_raw(id);
+    let position = PhysicalPosition::new(x, 40.0);
+    let force = Some(Force::Normalized(0.5));
+    match phase {
+        TouchPhase::Moved => WindowEvent::PointerMoved {
+            device_id: None,
+            position,
+            primary: true,
+            source: PointerSource::Touch { finger_id, force },
+        },
+        TouchPhase::Cancelled => WindowEvent::PointerLeft {
+            device_id: None,
+            position: Some(position),
+            primary: true,
+            kind: From::Touch(finger_id),
+        },
+        _ => WindowEvent::PointerButton {
+            device_id: None,
+            state: match phase {
+                TouchPhase::Started => ElementState::Pressed,
+                _ => ElementState::Released,
+            },
+            position,
+            primary: true,
+            button: ButtonSource::Touch { finger_id, force },
+            is_macos_activation_click: false,
+        },
+    }
 }
 
 #[test]
@@ -609,9 +576,66 @@ fn a_finger_goes_down_moves_and_comes_up_under_one_id() {
             pointer
         })
     );
+    for phase in [TouchPhase::Cancelled, TouchPhase::Moved] {
+        assert_eq!(translator.translate(&touch(0, phase, 30.0), 2.0), None);
+    }
+}
+
+#[test]
+fn a_pen_tells_its_pressure_and_tilt_and_gets_a_new_id_once_it_left() {
+    let data = TabletToolData {
+        force: Some(Force::Normalized(0.25)),
+        tilt: Some(TabletToolTilt { x: 30, y: -10 }),
+        ..TabletToolData::default()
+    };
+    let button = |kind, button| ButtonSource::TabletTool {
+        kind,
+        button,
+        data: data.clone(),
+    };
+    let position = Point { x: 10.0, y: 20.0 };
+    let mut translator = EventTranslator::new();
+    let mut hear = |event| translator.translate(&event, 2.0);
+    let pen = Pointer::pen(PointerId(1))
+        .with_pressure(0.25)
+        .with_tilt(30.0, -10.0);
+    for (which, expected) in [
+        (TabletToolButton::Contact, PointerButton::Primary),
+        (TabletToolButton::Barrel, PointerButton::Secondary),
+    ] {
+        let down = pressed(button(TabletToolKind::Pen, which), 20.0, 40.0);
+        assert_eq!(
+            hear(down),
+            Some(InputEvent::PointerDown {
+                position,
+                button: expected,
+                pointer: pen
+            })
+        );
+    }
+    let left = WindowEvent::PointerLeft {
+        device_id: None,
+        position: None,
+        primary: true,
+        kind: From::TabletTool(TabletToolKind::Pen),
+    };
     assert_eq!(
-        translator.translate(&touch(0, TouchPhase::Moved, 30.0), 2.0),
-        None
+        hear(left),
+        Some(InputEvent::PointerLeft {
+            pointer: Pointer::pen(PointerId(1))
+        })
+    );
+    let turned = pressed(
+        button(TabletToolKind::Eraser, TabletToolButton::Contact),
+        20.0,
+        40.0,
+    );
+    let Some(InputEvent::PointerDown { pointer, .. }) = hear(turned) else {
+        panic!("the eraser comes down");
+    };
+    assert_eq!(
+        (pointer.id, pointer.kind),
+        (PointerId(2), PointerKind::Eraser)
     );
 }
 
@@ -646,7 +670,7 @@ fn a_cancelled_finger_is_not_released_and_a_new_one_gets_its_own_id() {
 fn a_pinch_becomes_one_event_with_its_phase_and_factor() {
     let mut translator = EventTranslator::new();
     let pinch = |delta, phase| WindowEvent::PinchGesture {
-        device_id: DeviceId::dummy(),
+        device_id: None,
         delta,
         phase,
     };
@@ -667,7 +691,7 @@ fn a_pinch_becomes_one_event_with_its_phase_and_factor() {
 fn a_touchpad_pan_loses_the_scale() {
     let mut translator = EventTranslator::new();
     let event = WindowEvent::PanGesture {
-        device_id: DeviceId::dummy(),
+        device_id: None,
         delta: PhysicalPosition::new(10.0, -4.0),
         phase: TouchPhase::Started,
     };
@@ -717,15 +741,8 @@ fn a_lost_end_does_not_keep_the_next_tap_from_pressing() {
 
 #[test]
 fn the_cursor_moves_that_echo_a_finger_are_left_out() {
-    let cursor = |x| WindowEvent::CursorMoved {
-        device_id: DeviceId::dummy(),
-        position: PhysicalPosition::new(x, 40.0),
-    };
-    let pressed = WindowEvent::MouseInput {
-        device_id: DeviceId::dummy(),
-        state: ElementState::Pressed,
-        button: MouseButton::Left,
-    };
+    let cursor = |x| cursor(x, 40.0);
+    let pressed = pressed(MouseButton::Left.into(), 60.0, 40.0);
     let moved = |x| InputEvent::pointer_moved(Point { x, y: 40.0 });
     let mut translator = EventTranslator::new().with_touch_echo(true);
     assert_eq!(translator.window_event(&cursor(5.0), 1.0), []);

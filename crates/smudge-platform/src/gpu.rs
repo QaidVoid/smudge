@@ -27,18 +27,13 @@ use smudge_gpu::wgpu::{AdapterInfo, DeviceType};
 #[cfg(all(feature = "_window", not(target_os = "android")))]
 use smudge_gpu::{GpuDevice, GpuError};
 use web_time::Instant;
-#[cfg(all(
-    feature = "_window",
-    not(any(target_os = "android", target_os = "linux"))
-))]
-use winit::window::Window;
 
 use super::present::{Attempt, PresentStats, present_skipped};
 #[cfg(all(
     feature = "_window",
     not(any(target_os = "android", target_os = "linux"))
 ))]
-use crate::backend::winit::SharedWindow;
+use crate::backend::winit::{SharedWindow, Window};
 use crate::error::PlatformError;
 #[cfg(all(feature = "wayland", target_os = "linux"))]
 use crate::wayland::Shown;

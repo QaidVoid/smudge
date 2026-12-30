@@ -7,8 +7,8 @@ use accesskit::TreeUpdate;
 use accesskit_windows::{HWND, SubclassingAdapter};
 use winit::event::WindowEvent;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
 
+use super::Window;
 use crate::a11y_delivery::ReaderLink;
 
 /// The connection of one window to the assistive technology of the system.

@@ -6,7 +6,8 @@
 //! its keyboards, pointers and touch screens do, and a thread only follows the pipes of
 //! drags. On the other systems the connection is the one of the windowing library. The
 //! thread also reads its socket there and wakes the main loop when that queue has work,
-//! and the devices are bound once more for their serials.
+//! and the devices are bound once more for their serials. The library also runs every drag
+//! there, so only the clipboard uses these devices.
 //! Protocol dispatch does not run app callbacks; the window delivers any drag
 //! events after releasing its borrow of this client.
 
@@ -669,6 +670,10 @@ struct State {
     acting: Option<u32>,
     /// Drag events wait here until the window is ready to take its input.
     drags: Vec<(u32, wl_data_device::Event)>,
+    /// The last drag over each seat, for which the windowing library answers. It is held
+    /// until the next one, because to give it up can cancel the drop for the library too.
+    #[cfg(not(target_os = "linux"))]
+    held_drags: BTreeMap<u32, wl_data_offer::WlDataOffer>,
     /// The reader-thread link for URI transfer requests and completions.
     transfers: Option<Transfers>,
     /// A dropped offer stays alive until its asynchronous transfer finishes.
@@ -729,6 +734,10 @@ impl State {
                 offer.cancel_read(self.transfers.as_ref());
             }
             seat.release();
+        }
+        #[cfg(not(target_os = "linux"))]
+        if let Some(offer) = self.held_drags.remove(&name) {
+            offer.destroy();
         }
         self.drops.retain(|&id, dropping| {
             if dropping.seat == name {
@@ -1605,7 +1614,17 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
                 state.selection(*name, id, tag.as_deref(), |offer| offer.destroy());
             }
             wl_data_device::Event::DataOffer { .. } => {}
+            #[cfg(target_os = "linux")]
             drag => state.drags.push((*name, drag)),
+            #[cfg(not(target_os = "linux"))]
+            wl_data_device::Event::Enter { id, .. } => {
+                let held = id.and_then(|offer| state.held_drags.insert(*name, offer));
+                if let Some(offer) = held {
+                    offer.destroy();
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            _ => {}
         }
     }
 

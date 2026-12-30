@@ -1,3 +1,5 @@
+use std::os::unix::ffi::OsStrExt as _;
+
 use smudge_core::drag::DragPayload;
 
 use super::*;

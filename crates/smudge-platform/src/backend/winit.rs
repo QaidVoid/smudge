@@ -4,10 +4,11 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::num::NonZeroU32;
+use std::ops::Deref;
 use std::rc::Rc;
 #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use dpi::LogicalSize;
@@ -15,9 +16,9 @@ use smudge_core::app::{App, FrameOutput};
 use smudge_core::clipboard::Clipboard;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::clipboard::MemoryClipboard;
-use smudge_core::geometry::Point;
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::geometry::Size;
+use smudge_core::geometry::{Point, Rect};
 use smudge_core::input::{ImePurpose, InputEvent};
 #[cfg(not(target_arch = "wasm32"))]
 use smudge_core::window::{Capability, OutputId, SurfaceError, SurfaceId, WindowLevel};
@@ -25,9 +26,16 @@ use smudge_core::window::{Cursor, WindowAttributes, WindowCommand, WindowState a
 use softbuffer::{Context, SoftBufferError, Surface};
 use web_time::Instant;
 use winit::application::ApplicationHandler;
+use winit::cursor::CursorIcon;
+#[cfg(not(target_arch = "wasm32"))]
+use winit::data_transfer::{DataTransferId, TypeHint};
 use winit::error::EventLoopError;
+#[cfg(not(target_arch = "wasm32"))]
+use winit::error::NotSupportedError;
 use winit::event::{DeviceEvent, DeviceId, Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::icon::{Icon, RgbaIcon};
+use winit::monitor::Fullscreen;
 #[cfg(not(target_arch = "wasm32"))]
 use winit::monitor::MonitorHandle;
 use winit::raw_window_handle::{
@@ -35,15 +43,11 @@ use winit::raw_window_handle::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use winit::window::UserAttentionType;
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
-))]
 use winit::window::WindowAttributes as WinitAttributes;
-use winit::window::{CursorGrabMode, CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
+use winit::window::{
+    CursorGrabMode, ImeCapabilities, ImeEnableRequest, ImeHint, ImeRequest, ImeRequestData,
+    ResizeDirection, WindowId,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::monitors::{Monitor, Monitors};
@@ -126,12 +130,17 @@ use reader_view::Adapter;
 #[cfg(all(feature = "a11y", target_os = "windows"))]
 use reader_window::Adapter;
 
+/// The events that wait for the loop, which any thread may post.
+type Posted = Arc<Mutex<Vec<PlatformEvent>>>;
+
 /// An app and the event loop it is about to run on.
 pub(crate) struct Prepared {
     /// What the app runs with.
     pub(crate) setup: Setup,
     /// The loop that drives it.
-    event_loop: EventLoop<PlatformEvent>,
+    event_loop: EventLoop,
+    /// What the services posted and the loop has yet to handle.
+    posted: Posted,
     /// Posts to the loop.
     waker: Waker,
     /// The page's canvas the window draws into, when
@@ -152,7 +161,7 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
         .map(web_canvas)
         .transpose()?;
 
-    let mut builder = EventLoop::<PlatformEvent>::with_user_event();
+    let mut builder = EventLoop::builder();
     #[cfg(all(
         not(feature = "x11"),
         any(
@@ -179,11 +188,18 @@ pub(crate) fn prepare(setup: Setup) -> Result<Prepared, PlatformError> {
         .build()
         .map_err(|error| BackendError::new(why_not_started(&error), error))?;
     let proxy = event_loop.create_proxy();
+    let posted = Posted::default();
+    let queue = Arc::clone(&posted);
     Ok(Prepared {
         setup,
         event_loop,
+        posted,
         waker: Waker::new(move |event| {
-            let _ = proxy.send_event(event);
+            queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(event);
+            proxy.wake_up();
         }),
         #[cfg(target_arch = "wasm32")]
         canvas,
@@ -227,6 +243,7 @@ impl Prepared {
             ))]
             hold: None,
             error: None,
+            posted: self.posted,
             waker: self.waker,
             #[cfg(all(
                 feature = "wayland",
@@ -248,13 +265,19 @@ impl Prepared {
         // failure after it started only stops the run.
         #[cfg(target_arch = "wasm32")]
         {
-            use winit::platform::web::EventLoopExtWebSys;
-            self.event_loop.spawn_app(web::WebPlatform::new(platform));
-            Ok(())
+            let app = Box::new(web::WebPlatform::new(platform));
+            self.event_loop
+                .run_app(app)
+                .map_err(|error| BackendError::new("the event loop failed", error).into())
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let ended = self.event_loop.run_app(&mut platform);
+            // The loop outlives the app, whose cleanup can ask a window for a redraw.
+            let mut event_loop = self.event_loop;
+            let ended = match event_loop.run_on_demand_ext() {
+                Some(event_loop) => event_loop.run_app_on_demand(&mut platform),
+                None => Err(NotSupportedError::new("the loop cannot return").into()),
+            };
             let lost = ended.err().map(ended_by);
             match platform.driver {
                 Some(mut driver) => {
@@ -344,9 +367,11 @@ struct Platform {
     hold: Option<Instant>,
     /// Why the window could not be opened.
     error: Option<PlatformError>,
+    /// What was posted to the event loop.
+    posted: Posted,
     /// Posts to the event loop.
     waker: Waker,
-    /// The Wayland data device, for the drags over every window.
+    /// The Wayland data device, which the clipboard reads.
     #[cfg(all(
         feature = "wayland",
         unix,
@@ -368,7 +393,7 @@ impl Platform {
     /// Opens the first window, and creates the app and its presentation path.
     fn open(
         &mut self,
-        event_loop: &ActiveEventLoop,
+        event_loop: &dyn ActiveEventLoop,
         #[cfg_attr(
             target_arch = "wasm32",
             expect(unused_mut, reason = "a page sizes its canvas")
@@ -473,9 +498,31 @@ impl Platform {
         )
     }
 
+    /// Handles one event that was posted.
+    fn take(&mut self, event_loop: &dyn ActiveEventLoop, event: PlatformEvent) {
+        let Some(driver) = self.driver.as_mut() else {
+            return;
+        };
+        #[cfg(all(
+            unix,
+            not(any(
+                target_os = "redox",
+                target_family = "wasm",
+                target_os = "android",
+                target_os = "ios",
+                target_os = "macos"
+            ))
+        ))]
+        if matches!(event, PlatformEvent::AppearanceChanged(_)) {
+            self.hold = None;
+        }
+        driver.service(event);
+        self.follow(event_loop);
+    }
+
     /// Opens the windows the app asked for, and ends the event loop once the
     /// run is over.
-    fn follow(&mut self, event_loop: &ActiveEventLoop) {
+    fn follow(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(driver) = self.driver.as_mut() else {
             return;
         };
@@ -520,7 +567,7 @@ impl Platform {
     /// Hides and shows the windows that the app turned since the last time, and
     /// returns whether there were any.
     #[cfg(not(target_arch = "wasm32"))]
-    fn turn_windows(&mut self, event_loop: &ActiveEventLoop) -> bool {
+    fn turn_windows(&mut self, event_loop: &dyn ActiveEventLoop) -> bool {
         let turns = |driver: &&mut Driver| driver.turns && !driver.closing();
         let Some(driver) = self.driver.as_mut().filter(turns) else {
             return false;
@@ -590,20 +637,6 @@ impl Platform {
                 Some(Ok(None)) => {
                     driver.event(surface, BackendEvent::SurfaceLost);
                     driver.on(surface, |pane, _| pane.backend.winit().hide());
-                    #[cfg(all(
-                        feature = "wayland",
-                        unix,
-                        not(any(
-                            target_os = "redox",
-                            target_family = "wasm",
-                            target_os = "android",
-                            target_os = "ios",
-                            target_os = "macos"
-                        ))
-                    ))]
-                    if let Some(device) = &self.data_device {
-                        device.forget(surface);
-                    }
                 }
                 Some(Err(error)) => driver.event(surface, BackendEvent::ConnectionLost(error)),
                 None => {}
@@ -624,7 +657,7 @@ impl Platform {
         target_os = "macos"
     ))
 ))]
-fn start_token(event_loop: &ActiveEventLoop) -> Option<winit::window::ActivationToken> {
+fn start_token(event_loop: &dyn ActiveEventLoop) -> Option<winit::window::ActivationToken> {
     use winit::platform::startup_notify::EventLoopExtStartupNotify as _;
     let token = event_loop.read_token_from_env()?;
     super::is_first_start().then_some(token)
@@ -642,7 +675,7 @@ fn start_token(event_loop: &ActiveEventLoop) -> Option<winit::window::Activation
 /// windowing library either. One that shows covers a screen from the start when the
 /// window system says so, and keeps that.
 fn open_window(
-    event_loop: &ActiveEventLoop,
+    event_loop: &dyn ActiveEventLoop,
     options: &WindowAttributes,
     #[cfg(not(target_arch = "wasm32"))] lets_through: bool,
     #[cfg(not(target_arch = "wasm32"))] monitors: &SharedMonitors,
@@ -698,7 +731,7 @@ fn open_window(
             restore_size.height.into(),
         ))
     };
-    let attributes = Window::default_attributes().with_title(without_zeros(&options.title));
+    let attributes = WinitAttributes::default().with_title(without_zeros(&options.title));
     #[cfg(target_arch = "wasm32")]
     let sized_by_page = page_canvas.is_some();
     #[cfg(not(target_arch = "wasm32"))]
@@ -706,7 +739,7 @@ fn open_window(
     let attributes = if sized_by_page {
         attributes
     } else {
-        attributes.with_inner_size(LogicalSize::new(
+        attributes.with_surface_size(LogicalSize::new(
             f64::from(options.size.width),
             f64::from(options.size.height),
         ))
@@ -734,63 +767,30 @@ fn open_window(
         None => attributes,
     };
     let attributes = match options.min_size {
-        Some(size) => attributes.with_min_inner_size(LogicalSize::new(
+        Some(size) => attributes.with_min_surface_size(LogicalSize::new(
             f64::from(size.width),
             f64::from(size.height),
         )),
         None => attributes,
     };
     let attributes = match options.max_size {
-        Some(size) => attributes.with_max_inner_size(LogicalSize::new(
+        Some(size) => attributes.with_max_surface_size(LogicalSize::new(
             f64::from(size.width),
             f64::from(size.height),
         )),
         None => attributes,
     };
-    #[cfg(all(
-        feature = "x11",
-        any(
-            target_os = "linux",
-            target_os = "dragonfly",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        )
-    ))]
-    let attributes = {
-        use smudge_core::window::{SurfaceRole, ToplevelKind};
-        use winit::platform::x11::{WindowAttributesExtX11 as _, WindowType};
-        match options.role {
-            SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }) => {
-                attributes.with_x11_window_type(vec![WindowType::Dialog])
-            }
-            SurfaceRole::Toplevel(ToplevelKind::Utility) => {
-                attributes.with_x11_window_type(vec![WindowType::Utility])
-            }
-            _ => attributes,
-        }
-    };
     #[cfg(target_os = "windows")]
     let attributes = {
         use smudge_core::window::{SurfaceRole, ToplevelKind};
-        use winit::platform::windows::WindowAttributesExtWindows as _;
+        use winit::platform::windows::WindowAttributesWindows;
         match (&options.role, owner) {
             (SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }), Some(owner)) => {
-                attributes.with_owner_window(owner)
+                let owned = WindowAttributesWindows::default().with_owner_window(owner as _);
+                attributes.with_platform_attributes(Box::new(owned))
             }
             _ => attributes,
         }
-    };
-    #[cfg(any(
-        target_os = "linux",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
-    let attributes = match options.app_id.clone() {
-        Some(app_id) => with_app_name(attributes, without_zeros(&app_id)),
-        None => attributes,
     };
     #[cfg(all(
         unix,
@@ -803,27 +803,26 @@ fn open_window(
         ))
     ))]
     let attributes = {
-        use winit::platform::startup_notify::WindowAttributesExtStartupNotify as _;
         let opens = options.visible || !wayland;
-        match opens.then(|| start_token(event_loop)).flatten() {
-            Some(token) => attributes.with_activation_token(token),
-            None => attributes,
-        }
+        let token = opens.then(|| start_token(event_loop)).flatten();
+        for_desktop(attributes, options, token, wayland)
     };
     // A web window draws into a canvas, which the page shows only once it
     // is part of the document.
     #[cfg(target_arch = "wasm32")]
     let attributes = {
-        use winit::platform::web::WindowAttributesExtWebSys;
-        match page_canvas {
-            Some(canvas) => attributes.with_canvas(Some(canvas)),
-            None => attributes.with_append(true),
-        }
+        use winit::platform::web::WindowAttributesWeb;
+        let web = WindowAttributesWeb::default();
+        attributes.with_platform_attributes(Box::new(match page_canvas {
+            Some(canvas) => web.with_canvas(Some(canvas)),
+            None => web.with_append(true),
+        }))
     };
     let window = (options.visible || !wayland)
-        .then(|| event_loop.create_window(attributes).map(Arc::new))
+        .then(|| event_loop.create_window(attributes))
         .transpose()
-        .map_err(|error| BackendError::new("the window could not be created", error))?;
+        .map_err(|error| BackendError::new("the window could not be created", error))?
+        .map(|window| Arc::new(Window(window)));
     let fullscreen = match &window {
         Some(window) if options.visible => window.fullscreen(),
         _ => fullscreen,
@@ -888,6 +887,7 @@ fn open_window(
         #[cfg(not(target_arch = "wasm32"))]
         resized: false,
         translator: EventTranslator::new().with_touch_echo(x11),
+        ime: InputMethod::default(),
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
         adapter: None,
         #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -956,6 +956,51 @@ impl Asked {
             .take_if(|covers| *covers == window.fullscreen().is_some());
         self.maximized
             .take_if(|maximized| *maximized == window.is_maximized());
+    }
+}
+
+/// What the input method knows about the text field with the focus.
+#[derive(Default)]
+struct InputMethod {
+    allowed: bool,
+    purpose: winit::window::ImePurpose,
+    area: Rect,
+}
+
+impl InputMethod {
+    /// Turns the input method of `window` on or off.
+    fn allow(&mut self, window: &Window, allowed: bool) {
+        if std::mem::replace(&mut self.allowed, allowed) == allowed {
+            return;
+        }
+        let can = ImeCapabilities::new()
+            .with_hint_and_purpose()
+            .with_cursor_area();
+        let request = if allowed {
+            ImeEnableRequest::new(can, self.data()).map(ImeRequest::Enable)
+        } else {
+            Some(ImeRequest::Disable)
+        };
+        if let Some(request) = request {
+            let _ = window.request_ime_update(request);
+        }
+    }
+
+    /// Tells the input method of `window` what changed, while it is on.
+    fn tell(&self, window: &Window) {
+        if self.allowed {
+            let _ = window.request_ime_update(ImeRequest::Update(self.data()));
+        }
+    }
+
+    fn data(&self) -> ImeRequestData {
+        let area = self.area;
+        ImeRequestData::default()
+            .with_hint_and_purpose(ImeHint::NONE, self.purpose)
+            .with_cursor_area(
+                dpi::LogicalPosition::new(f64::from(area.x0), f64::from(area.y0)).into(),
+                LogicalSize::new(f64::from(area.width()), f64::from(area.height())).into(),
+            )
     }
 }
 
@@ -1029,6 +1074,8 @@ pub(crate) struct WinitWindow {
     resized: bool,
     /// The translator that turns window events into input events.
     translator: EventTranslator,
+    /// What the input method of the window was told.
+    ime: InputMethod,
     /// The bridge that maps the app's accessibility projection onto the
     /// platform's, when the platform builds with accessibility.
     #[cfg(all(feature = "a11y", not(target_arch = "wasm32")))]
@@ -1069,7 +1116,7 @@ fn take_resized(driver: &mut Driver) -> Vec<(SurfaceId, BackendEvent)> {
             && let Some(window) = &backend.window
         {
             let resized = BackendEvent::Configured {
-                size: window.inner_size().into(),
+                size: window.surface_size().into(),
                 scale: window.scale_factor() as f32,
                 maximized: window.is_maximized(),
             };
@@ -1125,7 +1172,7 @@ impl WinitWindow {
             return;
         };
         if let Some(opens) = &mut self.opens {
-            remember_size(opens, window, window.inner_size().into());
+            remember_size(opens, window, window.surface_size().into());
         }
         let asked = std::mem::take(&mut self.asked);
         let fullscreen = match (asked.fullscreen, window.fullscreen()) {
@@ -1314,7 +1361,7 @@ impl WinitWindow {
         let window = &*window;
         let mut geometry = observe_size(
             geometry,
-            window.inner_size().into(),
+            window.surface_size().into(),
             window.scale_factor() as f32,
             window.is_maximized(),
         );
@@ -1353,7 +1400,7 @@ impl WinitWindow {
         #[cfg(not(target_arch = "wasm32"))]
         follow_monitors(&self.monitors, window.available_monitors());
         SurfaceInfo {
-            size: window.inner_size().into(),
+            size: window.surface_size().into(),
             scale,
             geometry,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1452,24 +1499,6 @@ impl WinitWindow {
         };
         let mut all = known.to_vec();
         all.retain(|one| self.lets_through || *one != Capability::Transparency);
-        #[cfg(all(
-            feature = "wayland",
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        ))]
-        if self
-            .data_device
-            .as_ref()
-            .is_some_and(WaylandDataDevice::drags_out)
-        {
-            all.push(Capability::DragOut);
-        }
         all
     }
 
@@ -1571,15 +1600,15 @@ impl WinitWindow {
                 let Some(size) = content_size(size) else {
                     return false;
                 };
-                self.resized |= window.request_inner_size(size).is_some();
+                self.resized |= window.request_surface_size(size.into()).is_some();
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetMinSize(size)) => {
-                window.set_min_inner_size(size.and_then(content_size));
+                window.set_min_surface_size(size.and_then(content_size).map(Into::into));
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetMaxSize(size)) => {
-                window.set_max_inner_size(size.and_then(content_size));
+                window.set_max_surface_size(size.and_then(content_size).map(Into::into));
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetFullscreen(fullscreen)) => {
@@ -1593,7 +1622,7 @@ impl WinitWindow {
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetPosition(at)) if self.opens.is_none() => {
-                window.set_outer_position(dpi::LogicalPosition::new(at.x, at.y));
+                window.set_outer_position(dpi::LogicalPosition::new(at.x, at.y).into());
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::SetLevel(level)) if self.opens.is_none() => {
@@ -1613,12 +1642,12 @@ impl WinitWindow {
                 window.request_user_attention(Some(UserAttentionType::Informational));
             }
             SurfaceRequest::Command(WindowCommand::ShowMenu(at)) => {
-                window.show_window_menu(dpi::LogicalPosition::new(at.x, at.y));
+                window.show_window_menu(dpi::LogicalPosition::new(at.x, at.y).into());
             }
             #[cfg(not(target_arch = "wasm32"))]
             SurfaceRequest::Command(WindowCommand::MoveTo(output)) => return self.move_to(output),
             SurfaceRequest::Command(_) => return false,
-            SurfaceRequest::Cursor(cursor) => window.set_cursor(cursor_icon(cursor)),
+            SurfaceRequest::Cursor(cursor) => window.set_cursor(cursor_icon(cursor).into()),
             SurfaceRequest::CursorVisible(visible) => window.set_cursor_visible(visible),
             SurfaceRequest::PointerLock(true) => {
                 return window
@@ -1629,20 +1658,23 @@ impl WinitWindow {
             SurfaceRequest::PointerLock(false) => {
                 return window.set_cursor_grab(CursorGrabMode::None).is_ok();
             }
-            SurfaceRequest::ImePurpose(purpose) => window.set_ime_purpose(match purpose {
-                ImePurpose::Password => winit::window::ImePurpose::Password,
-                _ => winit::window::ImePurpose::Normal,
-            }),
+            SurfaceRequest::ImePurpose(purpose) => {
+                self.ime.purpose = match purpose {
+                    ImePurpose::Password => winit::window::ImePurpose::Password,
+                    _ => winit::window::ImePurpose::Normal,
+                };
+                self.ime.tell(window);
+            }
             SurfaceRequest::ImeAllowed(allowed) => {
                 if !allowed {
                     self.translator.forget_composition();
                 }
-                window.set_ime_allowed(allowed);
+                self.ime.allow(window, allowed);
             }
-            SurfaceRequest::ImeArea(area) => window.set_ime_cursor_area(
-                dpi::LogicalPosition::new(f64::from(area.x0), f64::from(area.y0)),
-                LogicalSize::new(f64::from(area.width()), f64::from(area.height())),
-            ),
+            SurfaceRequest::ImeArea(area) => {
+                self.ime.area = area;
+                self.ime.tell(window);
+            }
             SurfaceRequest::InhibitIdle(_)
             | SurfaceRequest::OpenUrl(_)
             | SurfaceRequest::Haptic(_) => return false,
@@ -1686,85 +1718,6 @@ impl WinitWindow {
                 window.request_redraw();
             }
         })
-    }
-
-    /// Returns the address of the window's Wayland surface, if it has one.
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    pub(super) fn wayland_surface(&self) -> Option<usize> {
-        match self.window.as_ref()?.window_handle().ok()?.as_raw() {
-            winit::raw_window_handle::RawWindowHandle::Wayland(handle) => {
-                Some(handle.surface.as_ptr() as usize)
-            }
-            _ => None,
-        }
-    }
-
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    /// Lets the compositor run a drag that began in the window, and returns whether it
-    /// was asked to.
-    pub(crate) fn start_drag(&self, out: &smudge_core::app::DragOut) -> bool {
-        let own = self.wayland_surface();
-        self.data_device.as_ref().is_some_and(|device| {
-            device.start_drag(out, |surface| {
-                Some(wayland_client::Proxy::id(surface).as_ptr() as usize) == own
-            })
-        })
-    }
-
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    /// Shows `icon` beside the pointer that drags.
-    pub(crate) fn show_drag(&self, icon: &crate::drag_out::DragIcon) {
-        if let Some(device) = &self.data_device {
-            device.show_drag(icon);
-        }
-    }
-
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    /// Ends the drag that the compositor runs for the app.
-    pub(crate) fn end_drag(&self) {
-        if let Some(device) = &self.data_device {
-            device.end_drag();
-        }
     }
 
     /// Opens the system's clipboard, or one in memory when there is none.
@@ -1825,8 +1778,8 @@ impl WinitWindow {
     }
 }
 
-impl ApplicationHandler<PlatformEvent> for Platform {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+impl ApplicationHandler for Platform {
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(setup) = self.setup.take() else {
             return;
         };
@@ -1842,34 +1795,24 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
-        let Some(driver) = self.driver.as_mut() else {
-            #[cfg(all(feature = "hot-reload", feature = "_window", target_os = "linux"))]
-            if let PlatformEvent::HotPatch(patch) = event {
-                patch.refuse("the window is not open yet");
+    fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        loop {
+            let next = {
+                let mut posted = self.posted.lock().unwrap_or_else(PoisonError::into_inner);
+                std::mem::take(&mut *posted)
+            };
+            if next.is_empty() {
+                return;
             }
-            return;
-        };
-        #[cfg(all(
-            unix,
-            not(any(
-                target_os = "redox",
-                target_family = "wasm",
-                target_os = "android",
-                target_os = "ios",
-                target_os = "macos"
-            ))
-        ))]
-        if matches!(event, PlatformEvent::AppearanceChanged(_)) {
-            self.hold = None;
+            for event in next {
+                self.take(event_loop, event);
+            }
         }
-        driver.service(event);
-        self.follow(event_loop);
     }
 
     /// Hands `event` to the window it is for. What still arrives for a hidden window
     /// changes only the state of the keyboard.
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(driver) = self.driver.as_mut() else {
             return;
         };
@@ -1886,7 +1829,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         if matches!(
             event,
             WindowEvent::Moved(_)
-                | WindowEvent::Resized(_)
+                | WindowEvent::SurfaceResized(_)
                 | WindowEvent::ScaleFactorChanged { .. }
                 | WindowEvent::Focused(_)
         ) {
@@ -1917,19 +1860,27 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if let WindowEvent::DragEntered { id, .. } = event
+            && !takes_files(event_loop, id)
+        {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if matches!(
             event,
-            WindowEvent::Resized(_) | WindowEvent::RedrawRequested
+            WindowEvent::SurfaceResized(_) | WindowEvent::RedrawRequested
         ) {
             backend.asked.settle(window);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let (WindowEvent::Resized(size), Some(opens)) = (&event, &mut backend.opens) {
+        if let (WindowEvent::SurfaceResized(size), Some(opens)) = (&event, &mut backend.opens) {
             remember_size(opens, window, (*size).into());
         }
+        #[cfg(target_os = "macos")]
+        let destroyed = matches!(event, WindowEvent::Destroyed);
         let event = match event {
             WindowEvent::CloseRequested | WindowEvent::Destroyed => BackendEvent::Closed,
-            WindowEvent::Resized(physical) => BackendEvent::Configured {
+            WindowEvent::SurfaceResized(physical) => BackendEvent::Configured {
                 size: physical.into(),
                 scale: window.scale_factor() as f32,
                 maximized: window.is_maximized(),
@@ -1940,7 +1891,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let scale = scale_factor as f32;
                 BackendEvent::Rescaled {
-                    size: window.inner_size().into(),
+                    size: window.surface_size().into(),
                     scale,
                     maximized: window.is_maximized(),
                     position: window_position(window, scale),
@@ -1963,6 +1914,11 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         };
         driver.event(surface, event);
         self.follow(event_loop);
+        // To quit from the menu ends the process, and the loop never returns.
+        #[cfg(target_os = "macos")]
+        if destroyed && let Some(driver) = self.driver.take_if(|driver| driver.closing()) {
+            self.error = driver.finish().err();
+        }
     }
 
     /// Hands the pointer's raw motion to the app while a node of it holds
@@ -1970,12 +1926,12 @@ impl ApplicationHandler<PlatformEvent> for Platform {
     /// agree on, so it passes them on unscaled.
     fn device_event(
         &mut self,
-        _event_loop: &ActiveEventLoop,
-        _device_id: DeviceId,
+        _event_loop: &dyn ActiveEventLoop,
+        _device_id: Option<DeviceId>,
         event: DeviceEvent,
     ) {
         if let Some(driver) = self.driver.as_mut()
-            && let DeviceEvent::MouseMotion { delta: (x, y) } = event
+            && let DeviceEvent::PointerMotion { delta: (x, y) } = event
             && let Some(surface) = driver.pointer_lock()
         {
             driver.on(surface, |pane, app| {
@@ -1989,13 +1945,11 @@ impl ApplicationHandler<PlatformEvent> for Platform {
         }
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         let Some(driver) = self.driver.as_mut() else {
             return;
         };
-        // The end of an event batch is when a run of per-file events with
-        // nothing between them is complete and reports, and when no finger
-        // follows a cursor move any more.
+        // No finger follows a cursor move any more at the end of an event batch.
         driver.each(|pane, app| {
             if let Some(input) = pane.backend.winit().translator.flush() {
                 pane.input(app, input);
@@ -2013,21 +1967,7 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             ))
         ))]
         if let Some(device) = &self.data_device {
-            let inputs = device.poll(|surface| {
-                let surface =
-                    window_at(driver, wayland_client::Proxy::id(surface).as_ptr() as usize);
-                let wants = surface.and_then(|surface| {
-                    driver.on(surface, |_, app| crate::exchange::Hears::of(app))
-                });
-                (surface, wants.unwrap_or_default())
-            });
-            device.conclude(|surface| driver.on(surface, |_, _| ()).is_some());
-            for (surface, input) in inputs {
-                driver.on(surface, |pane, app| pane.input(app, input));
-            }
-            for news in device.drag_news() {
-                driver.hear_of_drag(news);
-            }
+            device.poll(|_| (None, crate::exchange::Hears::default()));
         }
         // A window that took a new size at once gets no event for it.
         #[cfg(not(target_arch = "wasm32"))]
@@ -2054,16 +1994,19 @@ impl ApplicationHandler<PlatformEvent> for Platform {
             None => ControlFlow::Wait,
         });
     }
+}
 
-    /// Ends the app while the event loop is still there. The cleanup of the app can
-    /// ask a window for a redraw, for which the windowing library panics later on
-    /// X11.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(driver) = self.driver.take_if(|driver| driver.closing()) {
-            self.error = driver.finish().err();
-        }
-    }
+/// Takes the drag `id` into the app if it has files, and returns whether it does. The
+/// files arrive later.
+#[cfg(not(target_arch = "wasm32"))]
+fn takes_files(event_loop: &dyn ActiveEventLoop, id: DataTransferId) -> bool {
+    let files = TypeHint::UriList;
+    let offers = event_loop.data_transfer(id);
+    offers.is_ok_and(|offers| offers.has_type(&files))
+        && event_loop.fetch_data_transfer(id, &files).is_ok()
+        && event_loop
+            .set_valid_dnd_actions(id, &[winit::event_loop::DndAction::Copy])
+            .is_ok()
 }
 
 /// Returns whether the monitors may be others than the windows of `driver` know. On
@@ -2088,26 +2031,6 @@ fn report_monitors(driver: &mut Driver, monitors: &SharedMonitors) {
         Backend::Winit(window) => window.output(),
         _ => None,
     });
-}
-
-/// Returns the surface whose window is at `address` on the Wayland
-/// connection.
-#[cfg(all(
-    feature = "wayland",
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
-))]
-fn window_at(driver: &Driver, address: usize) -> Option<SurfaceId> {
-    let mut panes = driver.panes.iter();
-    panes
-        .find(|pane| pane.backend.wayland_surface() == Some(address))
-        .map(|pane| pane.id)
 }
 
 /// Returns the native handle of `window`, for the dialogs it owns.
@@ -2428,9 +2351,10 @@ fn window_position(window: &Window, scale: f32) -> Option<Point> {
 
 /// Converts an image into a window icon, whose pixels the window system
 /// takes as straight RGBA, or `None` when it refuses the size.
-fn window_icon(image: &smudge_core::image::Image) -> Option<winit::window::Icon> {
+fn window_icon(image: &smudge_core::image::Image) -> Option<Icon> {
     let rgba = straight_rgba(image.pixels());
-    winit::window::Icon::from_rgba(rgba, image.width(), image.height()).ok()
+    let icon = RgbaIcon::new(rgba, image.width(), image.height()).ok()?;
+    Some(icon.into())
 }
 
 /// Converts premultiplied RGBA8 pixels to straight ones.
@@ -2482,31 +2406,61 @@ fn resize_direction(edge: smudge_core::window::ResizeEdge) -> ResizeDirection {
     }
 }
 
-/// Sets the application name the window system reports for the window.
+/// Tells the window system the name of the app, the kind of the window that
+/// `options` describe, and the `token` of the start.
 ///
-/// Both windowing protocols carry the name through an extension trait whose
-/// method is called `with_name`, so each call sits in a block where only one
-/// trait is in scope. On Wayland the first name is the `xdg_toplevel` app id
-/// and the second is ignored; on X11 they are the class and the instance of
-/// the WM_CLASS.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "dragonfly",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd"
+/// On Wayland the first name is the `xdg_toplevel` app id and the second is ignored.
+/// On X11 they are the class and the instance of the WM_CLASS.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "redox",
+        target_family = "wasm",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    ))
 ))]
-fn with_app_name(attributes: WinitAttributes, app_id: String) -> WinitAttributes {
+fn for_desktop(
+    attributes: WinitAttributes,
+    options: &WindowAttributes,
+    token: Option<winit::window::ActivationToken>,
+    wayland: bool,
+) -> WinitAttributes {
+    let name = options.app_id.as_deref().map(without_zeros);
     #[cfg(feature = "wayland")]
-    let attributes = {
-        use winit::platform::wayland::WindowAttributesExtWayland as _;
-        attributes.with_name(app_id.clone(), app_id.clone())
-    };
+    if wayland {
+        let mut on_wayland = winit::platform::wayland::WindowAttributesWayland::default();
+        if let Some(name) = name {
+            on_wayland = on_wayland.with_name(name, "");
+        }
+        if let Some(token) = token {
+            on_wayland = on_wayland.with_activation_token(token);
+        }
+        return attributes.with_platform_attributes(Box::new(on_wayland));
+    }
     #[cfg(feature = "x11")]
-    let attributes = {
-        use winit::platform::x11::WindowAttributesExtX11 as _;
-        attributes.with_name(app_id.clone(), app_id)
-    };
+    if !wayland {
+        use smudge_core::window::{SurfaceRole, ToplevelKind};
+        use winit::platform::x11::{WindowAttributesX11, WindowType};
+
+        let mut on_x11 = WindowAttributesX11::default();
+        let kind = match options.role {
+            SurfaceRole::Toplevel(ToplevelKind::Dialog { .. }) => Some(WindowType::Dialog),
+            SurfaceRole::Toplevel(ToplevelKind::Utility) => Some(WindowType::Utility),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            on_x11 = on_x11.with_x11_window_type(vec![kind]);
+        }
+        if let Some(name) = name {
+            on_x11 = on_x11.with_name(name.clone(), name);
+        }
+        if let Some(token) = token {
+            on_x11 = on_x11.with_activation_token(token);
+        }
+        return attributes.with_platform_attributes(Box::new(on_x11));
+    }
     attributes
 }
 
@@ -2544,10 +2498,9 @@ pub(super) fn frame_period(window: &Window) -> Option<Duration> {
     Some(
         window
             .current_monitor()
-            .and_then(|monitor| monitor.refresh_rate_millihertz())
-            .filter(|millihertz| *millihertz > 0)
+            .and_then(|monitor| monitor.current_video_mode()?.refresh_rate_millihertz())
             .map_or(DEFAULT_PERIOD, |millihertz| {
-                Duration::from_secs_f64(1_000.0 / f64::from(millihertz))
+                Duration::from_secs_f64(1_000.0 / f64::from(millihertz.get()))
             }),
     )
 }
@@ -2570,6 +2523,29 @@ fn show_x11(window: &Window, maximize: bool, asked: &mut Asked) {
     if maximize {
         window.set_maximized(true);
         asked.maximized = Some(true);
+    }
+}
+
+/// A window of the windowing library.
+pub(crate) struct Window(Box<dyn winit::window::Window>);
+
+impl Deref for Window {
+    type Target = dyn winit::window::Window;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.0
+    }
+}
+
+impl HasWindowHandle for Window {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.0.rwh_06_window_handle().window_handle()
+    }
+}
+
+impl HasDisplayHandle for Window {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        self.0.rwh_06_display_handle().display_handle()
     }
 }
 

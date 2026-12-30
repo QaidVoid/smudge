@@ -29,12 +29,13 @@ impl Monitor {
     /// library panics when the monitor has just gone, so ask only for one that
     /// it listed a moment ago.
     pub(super) fn read(handle: &MonitorHandle) -> Monitor {
+        let mode = handle.current_video_mode();
         Monitor {
-            name: handle.name(),
-            corner: handle.position(),
-            size: handle.size(),
+            name: handle.name().map(Into::into),
+            corner: handle.position().unwrap_or_default(),
+            size: mode.map(|mode| mode.size()).unwrap_or_default(),
             scale: handle.scale_factor(),
-            refresh_rate: handle.refresh_rate_millihertz().filter(|rate| *rate > 0),
+            refresh_rate: mode.and_then(|mode| Some(mode.refresh_rate_millihertz()?.get())),
         }
     }
 

@@ -1160,26 +1160,6 @@ impl Backend {
         }
     }
 
-    /// Returns what names the window's surface on the Wayland connection.
-    #[cfg(all(
-        feature = "wayland",
-        unix,
-        not(any(
-            target_os = "linux",
-            target_os = "redox",
-            target_family = "wasm",
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        ))
-    ))]
-    pub(crate) fn wayland_surface(&self) -> Option<usize> {
-        match *self {
-            Backend::Winit(ref window) => window.wayland_surface(),
-            _ => None,
-        }
-    }
-
     /// Returns the window of the windowing library, for its event handler.
     #[cfg(all(
         feature = "_window",

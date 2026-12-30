@@ -204,6 +204,17 @@ mod error;
     any(all(test, not(target_env = "musl")), not(target_os = "linux"))
 ))]
 mod events;
+#[cfg(all(
+    feature = "_window",
+    not(any(target_arch = "wasm32", target_os = "android")),
+    any(all(test, not(target_env = "musl")), not(target_os = "linux"))
+))]
+mod file_drag;
+#[cfg(all(
+    any(feature = "_window", feature = "embed"),
+    not(any(target_arch = "wasm32", target_os = "android"))
+))]
+mod file_uri;
 pub mod files;
 #[cfg(feature = "gpu")]
 #[cfg_attr(
@@ -262,6 +273,10 @@ pub mod kms;
         unsafe_code,
         reason = "The compositor sends selection and drag events to the window's existing display connection."
     )
+)]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "the windowing library runs the drags there")
 )]
 mod wayland_data_device;
 // Loading a patch library and calling the patched view are unsafe by nature,

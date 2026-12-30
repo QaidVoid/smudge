@@ -1,13 +1,11 @@
 //! What apps hand to each other through the clipboard and a drag, whichever window
 //! system carries it.
 
-use std::ffi::OsString;
-use std::fmt::Write as _;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+#[cfg(target_os = "linux")]
 use smudge_core::App;
 use smudge_core::clipboard::{CopiedImage, PastedImage};
 use smudge_core::drag::DragPayload;
@@ -15,6 +13,8 @@ use smudge_core::dropped_file::DroppedFile;
 use smudge_core::dropped_text::DroppedText;
 use smudge_core::geometry::Point;
 use smudge_core::input::InputEvent;
+
+use crate::file_uri::{path_of, uri_of};
 
 /// The text types a copy offers and a paste accepts, best first.
 ///
@@ -256,45 +256,9 @@ pub(crate) fn paths_from_uri_list(list: &[u8]) -> Vec<PathBuf> {
             if uri.is_empty() || uri.starts_with(b"#") {
                 return None;
             }
-            let rest = uri.strip_prefix(b"file://")?;
-            // A URI with no authority names a file of this machine, and so
-            // does one whose authority is exactly `localhost`. An authority
-            // of another machine names a file this app cannot open.
-            let path = match rest.strip_prefix(b"localhost") {
-                Some(path) if path.starts_with(b"/") => path,
-                None if rest.starts_with(b"/") => rest,
-                _ => return None,
-            };
-            let path = percent_decode(path);
-            if path.contains(&0) {
-                return None;
-            }
-            Some(PathBuf::from(OsString::from_vec(path)))
+            path_of(uri)
         })
         .collect()
-}
-
-/// Decodes the percent escapes of a URI into bytes.
-///
-/// A byte sequence that is not a valid escape stays as it is, so a list
-/// that is not quite a list still yields what it can.
-fn percent_decode(bytes: &[u8]) -> Vec<u8> {
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let high = (bytes[index + 1] as char).to_digit(16);
-            let low = (bytes[index + 2] as char).to_digit(16);
-            if let (Some(high), Some(low)) = (high, low) {
-                decoded.push((high * 16 + low) as u8);
-                index += 3;
-                continue;
-            }
-        }
-        decoded.push(bytes[index]);
-        index += 1;
-    }
-    decoded
 }
 
 /// What an app does with the drags of other programs.
@@ -306,6 +270,7 @@ pub(crate) struct Hears {
     pub(crate) text: bool,
 }
 
+#[cfg(target_os = "linux")]
 impl Hears {
     pub(crate) fn of(app: &App) -> Hears {
         Hears {
@@ -341,7 +306,7 @@ pub(crate) fn types_of(payload: &DragPayload) -> Vec<Typed> {
         }
         DragPayload::Files(paths) => {
             let paths = paths.iter().filter(|path| path.is_absolute());
-            let uris: Vec<_> = paths.map(PathBuf::as_path).map(file_uri).collect();
+            let uris: Vec<_> = paths.map(PathBuf::as_path).map(uri_of).collect();
             if uris.is_empty() {
                 return Vec::new();
             }
@@ -354,19 +319,6 @@ pub(crate) fn types_of(payload: &DragPayload) -> Vec<Typed> {
         }
         _ => Vec::new(),
     }
-}
-
-/// Returns the URI of the file at `path`, whose bytes need not be UTF-8.
-fn file_uri(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for &byte in path.as_os_str().as_bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
-            uri.push(byte.into());
-        } else {
-            let _ = write!(uri, "%{byte:02X}");
-        }
-    }
-    uri
 }
 
 #[cfg(test)]

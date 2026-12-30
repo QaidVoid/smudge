@@ -6,8 +6,8 @@
 use accesskit::{Rect, TreeUpdate};
 use dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
-use winit::window::Window;
 
+use super::Window;
 use crate::a11y_delivery::ReaderLink;
 
 /// The connection of one window to the assistive technology of the system.
@@ -34,15 +34,17 @@ impl Adapter {
     /// that.
     pub(super) fn process_event(&mut self, window: &Window, event: &WindowEvent) {
         let (outer, inner) = match *event {
-            WindowEvent::Moved(outer) => (outer, window.inner_size()),
-            WindowEvent::Resized(inner) => (window.outer_position().unwrap_or_default(), inner),
+            WindowEvent::Moved(outer) => (outer, window.surface_size()),
+            WindowEvent::SurfaceResized(inner) => {
+                (window.outer_position().unwrap_or_default(), inner)
+            }
             WindowEvent::Focused(focused) => return self.0.update_window_focus_state(focused),
             _ => return,
         };
-        self.0.set_root_window_bounds(
-            bounds(outer, window.outer_size()),
-            bounds(window.inner_position().unwrap_or_default(), inner),
-        );
+        let within = window.surface_position();
+        let corner = PhysicalPosition::new(outer.x + within.x, outer.y + within.y);
+        self.0
+            .set_root_window_bounds(bounds(outer, window.outer_size()), bounds(corner, inner));
     }
 }
 

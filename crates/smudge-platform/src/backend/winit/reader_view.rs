@@ -6,8 +6,8 @@ use accesskit_macos::SubclassingAdapter;
 use objc2::MainThreadMarker;
 use winit::event::WindowEvent;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
 
+use super::Window;
 use crate::a11y_delivery::ReaderLink;
 
 /// The connection of one window to the assistive technology of the system.

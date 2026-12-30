@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use winit::platform::web::WindowExtWebSys;
+use winit::platform::web::WindowExtWeb;
 
 use super::{
     ActiveEventLoop, ApplicationHandler, DeviceEvent, DeviceId, Driver, InputEvent, Platform,
-    PlatformEvent, Waker, WindowEvent, WindowId,
+    Waker, WindowEvent, WindowId,
 };
 use crate::web_clipboard::Listener;
 use crate::web_drop::{FileDrag, listen_for_files};
@@ -62,10 +62,10 @@ impl WebPlatform {
     }
 }
 
-impl ApplicationHandler<PlatformEvent> for WebPlatform {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+impl ApplicationHandler for WebPlatform {
+    fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         let mut platform = self.platform.borrow_mut();
-        platform.resumed(event_loop);
+        platform.can_create_surfaces(event_loop);
         if !self.clipboard_listeners.is_empty() && !self.file_listeners.is_empty() {
             return;
         }
@@ -139,13 +139,13 @@ impl ApplicationHandler<PlatformEvent> for WebPlatform {
         }
     }
 
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
+    fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
         if let Ok(mut platform) = self.platform.try_borrow_mut() {
-            platform.user_event(event_loop, event);
+            platform.proxy_wake_up(event_loop);
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Ok(mut platform) = self.platform.try_borrow_mut() {
             platform.window_event(event_loop, id, event);
         } else if matches!(
@@ -156,19 +156,20 @@ impl ApplicationHandler<PlatformEvent> for WebPlatform {
         }
     }
 
-    fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+    fn device_event(
+        &mut self,
+        event_loop: &dyn ActiveEventLoop,
+        id: Option<DeviceId>,
+        event: DeviceEvent,
+    ) {
         if let Ok(mut platform) = self.platform.try_borrow_mut() {
             platform.device_event(event_loop, id, event);
         }
     }
 
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         if let Ok(mut platform) = self.platform.try_borrow_mut() {
             platform.about_to_wait(event_loop);
         }
-    }
-
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.nested.borrow_mut().clear();
     }
 }

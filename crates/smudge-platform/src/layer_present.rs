@@ -15,8 +15,8 @@ use objc2_core_graphics::{
 };
 use objc2_quartz_core::{CALayer, CATransaction};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use winit::window::Window;
 
+use crate::backend::winit::Window;
 use crate::error::{BackendError, PlatformError};
 
 /// A layer over the whole content of a window and the frame it shows.

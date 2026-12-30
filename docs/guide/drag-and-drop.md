@@ -45,8 +45,6 @@ let zone = panel()
     .child(label(move || shown.get()));
 ```
 
-See [Known limits](/reference/limits#platforms) for how desktop backends report positions.
-
 ## Text and links from other programs
 
 A text field takes text that another program drops on it. The text goes to the place under the pointer, the field gets the focus, and one undo takes the whole drop back. A disabled field takes nothing, and a password field takes a drop like a paste.

@@ -188,9 +188,22 @@ An answer names the commit that the input method knew. The last eight commits ke
 
 When two seats write in one window, the composed text belongs to the one that composed last, and the text input of the other one starts again. What that one answers before is dropped.
 
+## Windows from the windowing library
+
+Windows, macOS, the BSDs and the web take their windows from winit, pinned to one beta of 0.31 in the manifest. A beta may change its interface without a new major version, so an update is always a change of the code too. For the next beta or the stable release:
+
+- Remove the `=` from both entries of `crates/smudge-platform/Cargo.toml` and from the one in `tests/consumers/compositor` once a stable version is out.
+- Read the changes since the pinned version for the event types, the drags and the popups, and check `events.rs`, `backend/winit.rs` and `backend/winit/` against them.
+- Check how the loop ends. `ApplicationHandler` has no callback for that, so the app is finished after `run_app_on_demand` returned. When somebody quits an app on macOS from its menu, the process ends without that, so there the last `Destroyed` finishes the app.
+- Measure the size of the web app, whose limit is in `.github/workflows/ci.yml`. The windows and the loop of 0.31 are trait objects, so what a page never uses of them, such as custom cursors and monitors, stays in its Wasm file. The limit went up for that, so lower it again if the next version leaves such code out.
+
+The loop is woken by a proxy that carries nothing. The events for it wait in a queue behind a lock, and `proxy_wake_up` takes them out in order.
+
+Files that another app drags in arrive as URIs, some time after the drag entered the window. `events.rs` keeps the drag until then, and a drop that came first waits for its files.
+
 ## The clipboard and drops on Wayland
 
-`wayland_data_device.rs` holds the clipboard and the file drags of a connection, for the backend on Wayland and for the windowing library on the BSDs. It has an event queue of its own. A copy and a drag need the serial of a press, and the text counts only while the app has the keyboard. On Linux the backend tells it what its keyboards, pointers and touch screens hear, so each device is bound once. On the BSDs it binds them a second time, because the windowing library keeps the serials to itself.
+`wayland_data_device.rs` holds the clipboard and the file drags of a connection, for the backend on Wayland and for the windowing library on the BSDs. There it holds only the clipboard, because the library runs the drags. It has an event queue of its own. A copy and a drag need the serial of a press, and the text counts only while the app has the keyboard. On Linux the backend tells it what its keyboards, pointers and touch screens hear, so each device is bound once. On the BSDs it binds them a second time, because the windowing library keeps the serials to itself.
 
 A copy waits for the compositor inside the app's code, where the events of the windows wait too. So the app can have lost the keyboard without knowing it yet, and the compositor can have the text although the app heard no answer. Such a copy counts as failed, but its source stays until the loop has heard everything that was read before the answer.
 
