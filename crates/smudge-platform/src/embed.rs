@@ -74,7 +74,7 @@ use smudge_core::editor::EditorKey;
 use smudge_core::element::IntoElement;
 use smudge_core::geometry::{Point, Size};
 use smudge_core::image::Image;
-use smudge_core::input::{InputEvent, Pointer};
+use smudge_core::input::{InputEvent, PointerKind};
 use smudge_core::timer::VirtualClock;
 use smudge_core::window::{
     Capability, Cursor, PopupPlace, SurfaceError, SurfaceId, SurfaceState, WindowAttributes,
@@ -810,14 +810,14 @@ impl Embedded {
     fn follow_mouse(&mut self, surface: SurfaceId, event: &InputEvent) {
         match *event {
             InputEvent::PointerMoved { pointer, .. } | InputEvent::PointerDown { pointer, .. }
-                if pointer.id == Pointer::MOUSE.id =>
+                if pointer.kind == PointerKind::Mouse =>
             {
                 let before = self.pointed.replace(surface);
                 if let Some(before) = before.filter(|before| *before != surface) {
                     self.input(before, InputEvent::pointer_left());
                 }
             }
-            InputEvent::PointerLeft { pointer } if pointer.id == Pointer::MOUSE.id => {
+            InputEvent::PointerLeft { pointer } if pointer.kind == PointerKind::Mouse => {
                 self.pointed.take_if(|pointed| *pointed == surface);
             }
             _ => {}

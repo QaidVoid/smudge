@@ -2259,6 +2259,33 @@ fn the_mouse_leaves_a_surface_when_it_is_on_another_one() {
         app.handle_event(surface, InputEvent::pointer_moved(place));
         assert_eq!(*on.borrow(), BTreeSet::from([name]));
     }
+    for pointer in [
+        Pointer::touch(Pointer::MOUSE.id),
+        Pointer::pen(Pointer::MOUSE.id),
+    ] {
+        let button = PointerButton::Primary;
+        app.handle_event(
+            other,
+            InputEvent::PointerDown {
+                position: place,
+                button,
+                pointer,
+            },
+        );
+        assert!(
+            on.borrow().contains("first"),
+            "the mouse left for {pointer:?}"
+        );
+        app.handle_event(
+            other,
+            InputEvent::PointerUp {
+                position: place,
+                button,
+                pointer,
+            },
+        );
+        app.handle_event(other, InputEvent::PointerLeft { pointer });
+    }
     app.handle_event(root, InputEvent::pointer_left());
     assert!(on.borrow().is_empty());
 }
