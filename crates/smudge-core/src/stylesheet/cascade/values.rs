@@ -45,8 +45,9 @@ enum Side {
 }
 
 impl Side {
-    fn of(property: &Property) -> Self {
-        match property {
+    /// Returns the side `property` names in a box written in `direction`.
+    fn of(property: &Property, direction: WritingDirection) -> Self {
+        match property.physical(direction) {
             BorderTopWidth | PaddingTop | MarginTop | Top => Self::Top,
             BorderRightWidth | PaddingRight | MarginRight | Right => Self::Right,
             BorderBottomWidth | PaddingBottom | MarginBottom | Bottom => Self::Bottom,
@@ -68,16 +69,16 @@ fn set_edge<T: Copy>(
     edges: &mut EdgeValues<T>,
     inherited: Option<(EdgeValues<T>, WritingDirection)>,
     direction: WritingDirection,
-    side: Side,
+    property: &Property,
     authored: Option<T>,
 ) {
     let value = if let Some((inherited, direction)) = inherited {
-        Some(*side.slot(&mut inherited.resolve(direction)))
+        Some(*Side::of(property, direction).slot(&mut inherited.resolve(direction)))
     } else {
         authored
     };
     if let Some(value) = value {
-        *side.slot(edges.make_physical(direction)) = value;
+        *Side::of(property, direction).slot(edges.make_physical(direction)) = value;
     }
 }
 
@@ -242,11 +243,16 @@ pub(super) fn apply(
         Opacity => scalar!(paint.opacity, Number, Some),
         TextDecorationLine => scalar!(paint.underline, Bool, Some),
         Transition => scalar!(paint.transition, Spring, Some),
-        BorderTopWidth | BorderRightWidth | BorderBottomWidth | BorderLeftWidth => set_edge(
+        BorderTopWidth
+        | BorderRightWidth
+        | BorderBottomWidth
+        | BorderLeftWidth
+        | BorderInlineStartWidth
+        | BorderInlineEndWidth => set_edge(
             &mut style.layout.border_width,
             from.map(|(style, d)| (style.layout.border_width, d)),
             cx.direction,
-            Side::of(property),
+            property,
             css_len.and_then(pixels),
         ),
         BorderTopLeftRadius
@@ -412,7 +418,7 @@ pub(super) fn apply(
                 )
             }),
             cx.direction,
-            Side::of(property),
+            property,
             css_len.and_then(length).map(Into::into),
         ),
         MarginTop | MarginRight | MarginBottom | MarginLeft => set_edge(
@@ -431,7 +437,7 @@ pub(super) fn apply(
                 )
             }),
             cx.direction,
-            Side::of(property),
+            property,
             css_len.and_then(length).map(Into::into),
         ),
         RowGap => spacing!(height),
@@ -456,7 +462,7 @@ pub(super) fn apply(
             &mut style.layout.inset,
             from.map(|(style, d)| (style.layout.inset, d)),
             cx.direction,
-            Side::of(property),
+            property,
             css_len.and_then(length),
         ),
         Overflow => scalar!(layout.overflow, Overflow, Some),

@@ -209,6 +209,7 @@ Default, desktop and app sheets can set these properties.
 | `border-color` | One color or [gradient](#gradients) for all edges | No |
 | `border-width` | One to four lengths | No |
 | `border-top-width`, `border-right-width`, `border-bottom-width`, `border-left-width` | Length | No |
+| `border-inline-start-width`, `border-inline-end-width` | Length for the side where a line of text starts or ends, which follows the writing direction. A later rule for the same side wins, whichever way it names the side | No |
 | `border-style` | `solid` clears the dash pattern. `none` sets widths to zero | No |
 | `border-dash` | `none` or lengths separated by spaces or commas, at least one positive | No |
 | `stroke-linecap` | `butt`, `round`, `square` | No |

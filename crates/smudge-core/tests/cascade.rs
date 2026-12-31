@@ -386,6 +386,38 @@ fn a_direction_override_still_inherits_the_parents_new_physical_edge() {
 }
 
 #[test]
+fn a_border_side_in_reading_order_follows_the_writing_direction() {
+    use smudge_core::style::WritingDirection;
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || panel().child(square().class("side")));
+    harness.app().add_stylesheet(sheet(
+        "side.css",
+        ".side { border-width: 4px; border-inline-start-width: 0; border-color: blue; }",
+    ));
+    let blue = |harness: &mut Harness| {
+        let mut edges = Rect::default();
+        harness.app().visit_nodes(|_, _, rect| edges = rect);
+        [edges.x0 + 1.0, edges.x1 - 1.0].map(|x| {
+            let y = (edges.y0 + edges.y1) / 2.0;
+            pixel(harness, Point { x, y }) == BLUE
+        })
+    };
+    harness.frame();
+    assert_eq!(blue(&mut harness), [false, true]);
+    harness
+        .app()
+        .set_writing_direction(WritingDirection::RightToLeft);
+    harness.frame();
+    assert_eq!(blue(&mut harness), [true, false]);
+
+    harness.app().add_stylesheet(sheet(
+        "later.css",
+        ".side { border-left-width: 0; border-inline-start-width: 4px; }",
+    ));
+    harness.frame();
+    assert_eq!(blue(&mut harness), [false, true], "the later rule wins");
+}
+
+#[test]
 fn the_app_root_keeps_the_viewport_despite_a_stylesheet_size() {
     let mut harness = Harness::new(120.0, 120.0, 1.0, panel);
     harness.app().add_stylesheet(sheet(

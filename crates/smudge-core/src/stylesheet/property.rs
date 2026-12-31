@@ -4,7 +4,7 @@ use crate::animation::Spring;
 use crate::path::{LineCap, LineJoin};
 use crate::style::{
     Align, Direction, Display as LayoutDisplay, FontFamily as CssFamily, Justify,
-    Overflow as LayoutOverflow, Position as LayoutPosition, Track, TrackSize,
+    Overflow as LayoutOverflow, Position as LayoutPosition, Track, TrackSize, WritingDirection,
 };
 
 use super::path_data;
@@ -84,6 +84,8 @@ properties! {
     BorderRightWidth => ("border-right-width", true, false),
     BorderBottomWidth => ("border-bottom-width", true, false),
     BorderLeftWidth => ("border-left-width", true, false),
+    BorderInlineStartWidth => ("border-inline-start-width", true, false),
+    BorderInlineEndWidth => ("border-inline-end-width", true, false),
     BorderStyle => ("border-style", true, false),
     BorderDash => ("border-dash", true, false),
     Border => ("border", true, false),
@@ -199,6 +201,23 @@ pub(crate) enum CssValue {
     Overflow(LayoutOverflow),
     Tracks(Rc<[Track]>),
     Span(u16),
+}
+
+impl Property {
+    /// Returns the property of the side this one names in a box written in
+    /// `direction`, which is the property itself unless it names a side in
+    /// reading order.
+    pub(crate) fn physical(&self, direction: WritingDirection) -> &Property {
+        match (self, direction) {
+            (Self::BorderInlineStartWidth, WritingDirection::LeftToRight)
+            | (Self::BorderInlineEndWidth, WritingDirection::RightToLeft) => &Self::BorderLeftWidth,
+            (Self::BorderInlineStartWidth, WritingDirection::RightToLeft)
+            | (Self::BorderInlineEndWidth, WritingDirection::LeftToRight) => {
+                &Self::BorderRightWidth
+            }
+            _ => self,
+        }
+    }
 }
 
 type Values = Vec<(Property, CssValue)>;
@@ -854,6 +873,8 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         | BorderRightWidth
         | BorderBottomWidth
         | BorderLeftWidth
+        | BorderInlineStartWidth
+        | BorderInlineEndWidth
         | BorderTopLeftRadius
         | BorderTopRightRadius
         | BorderBottomLeftRadius

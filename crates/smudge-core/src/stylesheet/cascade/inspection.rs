@@ -119,12 +119,20 @@ impl Cascade {
                 }
                 let (name, value) = spelling(first, text);
                 let step = if let Some(parts) = expanded.get(&std::ptr::from_ref(first)) {
-                    priority.record(name, value.to_owned(), parts.iter().map(|(p, _)| p.name()))
+                    priority.record(
+                        name,
+                        value.to_owned(),
+                        parts
+                            .iter()
+                            .map(|(p, _)| p.physical(inline.direction).name()),
+                    )
                 } else {
                     priority.record(
                         name,
                         value.to_owned(),
-                        group.iter().map(|d| d.property.name()),
+                        group
+                            .iter()
+                            .map(|d| d.property.physical(inline.direction).name()),
                     )
                 };
                 declarations.push(step);

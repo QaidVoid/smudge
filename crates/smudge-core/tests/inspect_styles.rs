@@ -236,6 +236,20 @@ fn root_bindings_and_builders_stay_distinct_from_the_resized_viewport() {
 }
 
 #[test]
+fn a_border_side_in_reading_order_marks_the_named_side_it_overrides() {
+    let mut h = Harness::new(80.0, 80.0, 1.0, || panel().style_name("tile"));
+    h.app().add_stylesheet(sheet(
+        "tile { border-right-width: 2px; border-left-width: 3px; border-inline-end-width: 5px; }",
+    ));
+    h.frame();
+    let root = h.app().node_at(INSIDE).expect("root");
+    let view = styles(&mut h, root);
+    let rule = view.rules.iter().find(|r| r.origin == "app").expect("app");
+    let marks: Vec<_> = rule.declarations.iter().map(|d| d.overridden).collect();
+    assert_eq!(marks, [true, false, false]);
+}
+
+#[test]
 fn override_marks_cover_just_the_longhands_that_lost_after_substitution() {
     let mut h = Harness::new(80.0, 80.0, 1.0, || {
         panel().style_name("tile").margin(px(1.0))
