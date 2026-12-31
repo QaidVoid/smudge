@@ -1233,6 +1233,24 @@ let side = tabs(shown)
 
 A press on a tab shows its panel, and Left and Right move along the tabs and show each panel as they reach it. Every panel is built once and stays mounted, hidden while another shows, so what it holds, such as the text of a field or where a list was scrolled to, is there again when its tab comes back. Screen readers hear a tab list, its tabs with the shown one selected, and the panels.
 
+Tabs that do not fit scroll. The shown tab comes into view when the arrows or your code select it, and when the room for the tabs changes.
+
+`.scrolls(false)` leaves that out. The list then takes all the room its tabs need, which suits tabs in a page that scrolls as a whole:
+
+```rust
+let page = scroll(
+    tabs(RwSignal::new(0_usize))
+        .scrolls(false)
+        .tab("Overview", || label("A long page")),
+);
+```
+
+A stylesheet can then also put tabs that do not fit on several lines:
+
+```css
+tab-list { flex-wrap: wrap; }
+```
+
 `.vertical()` puts the tabs in a column beside their panels, as the pages of a settings window often are:
 
 ```rust
@@ -1245,7 +1263,7 @@ let settings = tabs(RwSignal::new(0_usize))
 Up and Down then move along the tabs, and screen readers hear that the list is vertical. The column is as wide as its widest tab. It stands on the left, and on the right in a right-to-left layout. A stylesheet reaches these tabs through the class on their container, for example to give the column a fixed width:
 
 ```css
-tabs.vertical > tab-list { width: 160px; }
+tabs.vertical tab-list { width: 160px; }
 ```
 
 ## Terminals

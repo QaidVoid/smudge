@@ -786,6 +786,12 @@ fn tabs_sample() {
         .vertical()
         .tab("General", || label("The general settings"))
         .tab("Network", || label("The network settings"));
+
+    let page = scroll(
+        tabs(RwSignal::new(0_usize))
+            .scrolls(false)
+            .tab("Overview", || label("A long page")),
+    );
 }
 
 #[test]

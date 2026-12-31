@@ -43,6 +43,7 @@ field label.name { color: var(--text); }
 field label.message { color: var(--field-message); }
 
 tabs, tab-panel { flex-direction: column; }
+tabs { min-width: 0; }
 tab-list {
     border-bottom-width: 1px;
     border-color: var(--border);
@@ -62,14 +63,17 @@ tab:selected {
 
 tab:hover, tab:focus-visible { background-color: var(--surface-hover); }
 
-tabs.vertical { flex-direction: row; }
-tabs.vertical > tab-list {
-    flex-shrink: 0;
-    border-bottom-width: 0;
-    border-inline-end-width: 1px;
+tab-scroll, tabs.vertical > tab-list { flex-shrink: 0; }
+tab-scroll { border-color: var(--border); }
+
+tabs.vertical {
+    flex-direction: row;
+    min-height: 0;
 }
 
-tabs.vertical > tab-list > tab {
+tabs.vertical > tab-scroll tab-list, tabs.vertical > tab-list { border-bottom-width: 0; }
+tabs.vertical > tab-scroll, tabs.vertical > tab-list { border-inline-end-width: 1px; }
+tabs.vertical > tab-scroll tab, tabs.vertical > tab-list > tab {
     border-bottom-width: 0;
     border-inline-end-width: 2px;
 }

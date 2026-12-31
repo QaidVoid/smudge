@@ -3,16 +3,17 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use smudge_core::geometry::{Point, Rect};
-use smudge_core::input::Key;
+use smudge_core::geometry::{Point, Rect, Size};
+use smudge_core::input::{InputEvent, Key};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::{Role, SemanticsNode};
 use smudge_core::style::{Align, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, label};
-use smudge_widgets::tabs;
+use smudge_widgets::{scroll, tabs};
 
 /// Returns the projected node named `name` with `role`, if it shows.
 fn named(harness: &mut Harness, role: Role, name: &str) -> Option<SemanticsNode> {
@@ -318,4 +319,162 @@ fn tabs_inside_a_vertical_panel_keep_their_own_direction() {
     let right = bounds(&mut harness, Role::Tab, "Right");
     assert_eq!((left.y0, left.x1), (right.y0, right.x0));
     assert!(bounds(&mut harness, Role::TabPanel, "Left").y0 > left.y1);
+}
+
+/// Twelve tabs named Tab 0 to Tab 11, which need more room than a window of
+/// 200 by 120 has.
+fn crowded(selected: RwSignal<usize>, vertical: bool) -> Harness {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(200.0, 120.0, 1.0, move || {
+        let bar = tabs(selected.clone());
+        let bar = if vertical { bar.vertical() } else { bar };
+        panel().child((0..12).fold(bar, |bar, index| bar.tab(format!("Tab {index}"), panel)))
+    });
+    harness.settle();
+    harness
+}
+
+/// Whether the whole tab named `name` shows in the window.
+fn whole(harness: &mut Harness, name: &str) -> bool {
+    let tab = named(harness, Role::Tab, name).expect("the tab is there");
+    let shown = harness.app().visible_bounds(tab.id);
+    shown.is_some_and(|shown| {
+        (shown.width() - tab.bounds.width()).abs() < 0.01
+            && (shown.height() - tab.bounds.height()).abs() < 0.01
+    })
+}
+
+#[test]
+fn tabs_that_do_not_fit_scroll_and_show_the_selected_one() {
+    for vertical in [false, true] {
+        let selected = RwSignal::new(9);
+        let mut harness = crowded(selected.clone(), vertical);
+        assert!(whole(&mut harness, "Tab 9"), "from the start, {vertical}");
+        assert!(!whole(&mut harness, "Tab 0"));
+
+        selected.set(0);
+        harness.settle();
+        assert!(whole(&mut harness, "Tab 0"), "selected by the app");
+        assert!(!whole(&mut harness, "Tab 9"));
+
+        press_tab(&mut harness, "Tab 0");
+        harness.press_key(Key::End);
+        harness.settle();
+        assert_eq!(selected.get(), 11);
+        assert!(whole(&mut harness, "Tab 11"), "reached by a key");
+        harness.assert_matches_full_repaint();
+    }
+}
+
+#[test]
+fn a_person_scrolls_the_tabs_away_and_they_stay_there() {
+    for (vertical, delta) in [
+        (false, Point { x: 5000.0, y: 0.0 }),
+        (true, Point { x: 0.0, y: 5000.0 }),
+    ] {
+        let mut harness = crowded(RwSignal::new(0), vertical);
+        harness.event(InputEvent::pointer_moved(Point { x: 20.0, y: 15.0 }));
+        harness.event(InputEvent::Wheel { delta });
+        harness.settle();
+        assert!(!whole(&mut harness, "Tab 0"));
+        assert!(whole(&mut harness, "Tab 11"));
+    }
+}
+
+#[test]
+fn the_shown_tab_stays_in_view_when_the_window_shrinks() {
+    for vertical in [false, true] {
+        TextSystem::bundled_only().install();
+        let mut harness = crowded(RwSignal::new(2), vertical);
+        harness.app().set_viewport(Size::new(110.0, 70.0), 1.0);
+        harness.settle();
+        assert!(whole(&mut harness, "Tab 2"), "vertical {vertical}");
+    }
+}
+
+#[test]
+fn a_gap_between_the_tabs_comes_from_the_stylesheet_of_the_app() {
+    let mut harness = scene(RwSignal::new(0), Rc::new(Cell::new(0)));
+    harness.app().add_stylesheet(Stylesheet::parse(
+        "gap.css",
+        "tab-list { gap: 7px; } tab-list > tab { padding: 3px; }",
+    ));
+    harness.settle();
+    let one = bounds(&mut harness, Role::Tab, "One");
+    let two = bounds(&mut harness, Role::Tab, "Two");
+    assert_eq!(two.x0 - one.x1, 7.0);
+}
+
+#[test]
+fn tabs_that_do_not_scroll_can_wrap_onto_several_lines() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(200.0, 160.0, 1.0, move || {
+        let bar = tabs(RwSignal::new(0)).scrolls(false);
+        panel().child((0..12).fold(bar, |bar, index| bar.tab(format!("Tab {index}"), panel)))
+    });
+    harness.app().add_stylesheet(Stylesheet::parse(
+        "wrap.css",
+        "tab-list { flex-wrap: wrap; }",
+    ));
+    harness.settle();
+    let first = bounds(&mut harness, Role::Tab, "Tab 0");
+    let last = bounds(&mut harness, Role::Tab, "Tab 11");
+    assert!(last.y0 >= first.y1, "on a later line");
+    assert!(whole(&mut harness, "Tab 11"));
+}
+
+#[test]
+fn a_page_scrolls_long_vertical_tabs_and_stays_when_the_app_selects_one() {
+    for scrolls in [true, false] {
+        TextSystem::bundled_only().install();
+        let selected = RwSignal::new(0);
+        let chosen = selected.clone();
+        let mut harness = Harness::new(200.0, 120.0, 1.0, move || {
+            let bar = tabs(chosen.clone()).vertical().scrolls(scrolls);
+            let bar = (0..12).fold(bar, |bar, index| {
+                bar.tab(format!("Tab {index}"), || panel().height(px(500.0)))
+            });
+            panel().child(scroll(bar).grow(1.0))
+        });
+        harness.settle();
+        let start = bounds(&mut harness, Role::Tab, "Tab 0").y0;
+        harness.event(InputEvent::pointer_moved(Point { x: 20.0, y: 15.0 }));
+        harness.event(InputEvent::Wheel {
+            delta: Point { x: 0.0, y: 60.0 },
+        });
+        harness.settle();
+        let panel = bounds(&mut harness, Role::TabPanel, "Tab 0").y0;
+        assert_eq!(bounds(&mut harness, Role::Tab, "Tab 0").y0, start - 60.0);
+        assert_eq!(panel, start - 60.0, "the panel moves with the tabs");
+
+        selected.set(11);
+        harness.settle();
+        let tab = bounds(&mut harness, Role::Tab, "Tab 0").y0;
+        assert_eq!(tab, start - 60.0, "the page does not jump");
+    }
+}
+
+#[test]
+fn vertical_tabs_that_do_not_scroll_look_the_same_while_they_fit() {
+    let mut plain = column_scene(RwSignal::new(1), panel);
+    let mut fixed = {
+        TextSystem::bundled_only().install();
+        Harness::new(300.0, 200.0, 1.0, || {
+            panel().child(
+                tabs(RwSignal::new(1))
+                    .vertical()
+                    .scrolls(false)
+                    .tab("One", panel)
+                    .tab("Two", panel)
+                    .tab("Three", panel),
+            )
+        })
+    };
+    fixed.settle();
+    plain.settle();
+    for y in 0..200 {
+        for x in 0..300 {
+            assert_eq!(plain.pixel(x, y), fixed.pixel(x, y), "at {x}, {y}");
+        }
+    }
 }

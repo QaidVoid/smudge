@@ -86,7 +86,7 @@ as other sliders. Scope their rules under `color-popup` or `color-panel`.
 | `menu-bar`, `menu-title` | Menu bar and top-level trigger | `:expanded` on the open trigger |
 | `menu`, `menu-item`, `menu-separator` | Popup, a scroll view, and the rows and dividers in its content. [`fade`](/reference/stylesheets#fade) on `menu` fades it in and out | `:checked` on a checked item and `:expanded` on an open submenu item. `.back` on the first row of a submenu that is a sheet, whose `mark` is an arrow. `.sheet` on the `menu` while it is a [sheet](/guide/styling#sheets-in-a-narrow-window) |
 | `menu-check-space`, `menu-shortcut`, `menu-arrow` | Reserved check space, shortcut and submenu arrow. [`content`](/reference/stylesheets#marks-and-signs) replaces the arrow | A check uses `mark` |
-| `tabs`, `tab-list`, `tab`, `tab-panel` | Container, tab strip, choice and content | `:selected` on the chosen tab. `.vertical` on `tabs` while the tabs stand in a column |
+| `tabs`, `tab-scroll`, `tab-list`, `tab`, `tab-panel` | Container, the scroll view around the tab strip, tab strip, choice and content. The line beside vertical tabs is a border of `tab-scroll`. With `.scrolls(false)` there is no `tab-scroll`, and the line is a border of `tab-list` | `:selected` on the chosen tab. `.vertical` on `tabs` while the tabs stand in a column |
 
 ## Window frames
 

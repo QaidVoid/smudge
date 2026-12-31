@@ -30,7 +30,7 @@ const NAMES: &str = "
     progress spinner dropdown listbox option
     collapsible collapsible-header disclosure collapsible-content backdrop dialog
     menu-bar menu-title menu menu-item menu-shortcut menu-check-space menu-arrow menu-separator
-    tabs tab-list tab tab-panel toast-host toast
+    tabs tab-scroll tab-list tab tab-panel toast-host toast
     scroll-view scrollbar scrollbar-thumb drop-indicator split split-divider
     table table-header table-header-cell table-heading table-sort-arrow table-resize-handle
     table-row table-cell tree tree-item
