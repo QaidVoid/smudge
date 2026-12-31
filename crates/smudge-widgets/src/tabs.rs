@@ -1,4 +1,5 @@
-//! Tabs: a row of tabs over a stack of panels, one of which shows.
+//! Tabs: a row or a column of tabs beside a stack of panels, one of which
+//! shows.
 
 use smudge_core::element::{AnyElement, Element, IntoElement};
 use smudge_core::reactive::{RwSignal, prelude::*};
@@ -13,15 +14,42 @@ use crate::containers::{column, row};
 pub struct Tabs {
     /// The index of the tab whose panel shows.
     selected: RwSignal<usize>,
-    /// The row of tabs, with the tabs added so far.
+    /// The tabs in their row or column, with the tabs added so far.
     list: Element<Panel>,
     /// The stack of panels, with the panels added so far.
     panels: Element<Panel>,
     /// How many tabs were added.
     count: usize,
+    /// Whether the tabs stand in a column beside the panels.
+    vertical: bool,
 }
 
 impl Tabs {
+    /// Returns the tabs in a column beside their panels instead of in a row
+    /// over them.
+    ///
+    /// Up and Down then move along the tabs in place of Left and Right. The
+    /// column stands at the inline start of the panels, which is on the left
+    /// in a left-to-right layout and on the right in a right-to-left one. It
+    /// is as wide as its widest tab. The `tabs` container has the class
+    /// `vertical`.
+    ///
+    /// ```
+    /// use smudge_core::reactive::RwSignal;
+    /// use smudge_text::label;
+    /// use smudge_widgets::tabs;
+    ///
+    /// let settings = tabs(RwSignal::new(0_usize))
+    ///     .vertical()
+    ///     .tab("General", || label("The general settings"))
+    ///     .tab("Network", || label("The network settings"));
+    /// ```
+    pub fn vertical(mut self) -> Tabs {
+        self.list = self.list.column().navigate_with_arrows(Direction::Column);
+        self.vertical = true;
+        self
+    }
+
     /// Returns the tabs with a tab named `name` added at the end, which
     /// shows the panel `content` builds.
     ///
@@ -80,6 +108,7 @@ impl IntoElement for Tabs {
     fn into_any(self) -> AnyElement {
         panel()
             .style_name("tabs")
+            .class_if("vertical", self.vertical)
             .default_stylesheet(crate::default_stylesheet())
             .child(self.list.accessible_set_size(self.count))
             .child(self.panels.grow(1.0))
@@ -95,7 +124,8 @@ impl IntoElement for Tabs {
 ///
 /// A press on a tab shows its panel. Left and Right move along the tabs and
 /// show each one's panel as they reach it, and Home and End go to the first
-/// and the last. Tab stops once on the row, at the shown tab. Screen readers
+/// and the last. [`Tabs::vertical`] puts the tabs in a column beside the
+/// panels. Tab stops once among the tabs, at the shown tab. Screen readers
 /// hear a tab list of tabs, the shown one selected, each with its panel. An
 /// index past the last tab shows no panel and selects no tab.
 ///
@@ -118,5 +148,6 @@ pub fn tabs(selected: RwSignal<usize>) -> Tabs {
             .navigate_with_arrows(Direction::Row),
         panels: column(),
         count: 0,
+        vertical: false,
     }
 }

@@ -781,6 +781,11 @@ fn tabs_sample() {
     let side = tabs(shown)
         .tab("Entities", || label("Every entity of the map"))
         .tab("Textures", || label("The texture browser"));
+
+    let settings = tabs(RwSignal::new(0_usize))
+        .vertical()
+        .tab("General", || label("The general settings"))
+        .tab("Network", || label("The network settings"));
 }
 
 #[test]

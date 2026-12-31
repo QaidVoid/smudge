@@ -1233,6 +1233,21 @@ let side = tabs(shown)
 
 A press on a tab shows its panel, and Left and Right move along the tabs and show each panel as they reach it. Every panel is built once and stays mounted, hidden while another shows, so what it holds, such as the text of a field or where a list was scrolled to, is there again when its tab comes back. Screen readers hear a tab list, its tabs with the shown one selected, and the panels.
 
+`.vertical()` puts the tabs in a column beside their panels, as the pages of a settings window often are:
+
+```rust
+let settings = tabs(RwSignal::new(0_usize))
+    .vertical()
+    .tab("General", || label("The general settings"))
+    .tab("Network", || label("The network settings"));
+```
+
+Up and Down then move along the tabs, and screen readers hear that the list is vertical. The column is as wide as its widest tab. It stands on the left, and on the right in a right-to-left layout. A stylesheet reaches these tabs through the class on their container, for example to give the column a fixed width:
+
+```css
+tabs.vertical > tab-list { width: 160px; }
+```
+
 ## Terminals
 
 `terminal(io)` shows the screen of a terminal, as a program that runs in one expects it. It is behind the `terminal` [feature](/reference/features), which is off by default:

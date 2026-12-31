@@ -1118,6 +1118,16 @@ pub(crate) fn lists_section(g: &Gallery) -> Element<Panel> {
                         .tab("Three", || label("The third pane")),
                 ),
             ),
+            group(
+                "Vertical tabs",
+                panel().height(px(112.0)).child(
+                    tabs(g.pane.clone())
+                        .vertical()
+                        .tab("General", || label("The general settings"))
+                        .tab("Network", || label("The network settings"))
+                        .tab("Keyboard", || label("The keyboard settings")),
+                ),
+            ),
         ]),
     )
 }

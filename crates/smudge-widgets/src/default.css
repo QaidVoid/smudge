@@ -62,6 +62,18 @@ tab:selected {
 
 tab:hover, tab:focus-visible { background-color: var(--surface-hover); }
 
+tabs.vertical { flex-direction: row; }
+tabs.vertical > tab-list {
+    flex-shrink: 0;
+    border-bottom-width: 0;
+    border-inline-end-width: 1px;
+}
+
+tabs.vertical > tab-list > tab {
+    border-bottom-width: 0;
+    border-inline-end-width: 2px;
+}
+
 toast-host {
     row-gap: 8px;
     margin: 16px;

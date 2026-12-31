@@ -1389,6 +1389,24 @@ fn positions(update: &accesskit::TreeUpdate, role: AccessKitRole) -> Vec<usize> 
 }
 
 #[test]
+fn a_tab_list_tells_which_way_it_runs() {
+    use accesskit::Orientation;
+    use smudge_widgets::tabs;
+    let told = |vertical: bool| {
+        let mut app = app_with(move || {
+            let tabs = tabs(RwSignal::new(0_usize));
+            let tabs = if vertical { tabs.vertical() } else { tabs };
+            Element::new(Panel).child(tabs.tab("One", || Element::new(Panel)))
+        });
+        let mut projection = Projection::new("Smudge");
+        let update = update_after_frame(&mut app, &mut projection, true);
+        node_with_role(&update, AccessKitRole::TabList).orientation()
+    };
+    assert_eq!(told(false), Some(Orientation::Horizontal));
+    assert_eq!(told(true), Some(Orientation::Vertical));
+}
+
+#[test]
 fn a_scrolled_virtual_list_reports_each_mounted_row_among_all_its_rows() {
     let mut app = app_with(|| {
         Element::new(Panel).role(Role::Group).column().child(
