@@ -27,9 +27,10 @@ use smudge_core::app::App;
 use smudge_core::geometry::Rect;
 use smudge_core::semantics::{Announcement, ScrollRoom, SemanticsNode};
 use smudge_core::semantics::{Checked, Politeness, Role, TextAffinity, TextOffset, TextRun};
+use smudge_core::style::Direction;
 use smudge_core::tree::WidgetId;
 
-use accesskit::{Live, Node, NodeId, Rect as AccessKitRect, Toggled};
+use accesskit::{Live, Node, NodeId, Orientation, Rect as AccessKitRect, Toggled};
 use accesskit::{Role as AccessKitRole, TreeId, TreeInfo, TreeUpdate};
 
 /// The node id of the synthesized window root.
@@ -328,7 +329,7 @@ impl Projection {
                 }
                 let focus_stops = app.focus_stops(node.id);
                 let geometry = link_geometry(app, &node, focus_stops);
-                let entry = self.entry(app, node.id);
+                let entry = self.entry(app, node.id, node.role);
                 let digest = digest(&node, scale, focus_stops, &geometry, entry, view);
                 let runs = runs_digest(&node, scale);
                 let same = |sent: &Sent| (sent.digest, sent.runs);
@@ -505,7 +506,7 @@ impl Projection {
             let id = NodeId(node.id.as_u64());
             let focus_stops = app.focus_stops(node.id);
             let geometry = link_geometry(app, node, focus_stops);
-            let entry = self.entry(app, node.id);
+            let entry = self.entry(app, node.id, node.role);
             let sent = Sent {
                 digest: digest(node, scale, focus_stops, &geometry, entry, view),
                 runs: runs_digest(node, scale),
@@ -531,12 +532,17 @@ impl Projection {
     }
 
     /// Returns what the keyboard does at the node `id`.
-    fn entry(&self, app: &App, id: WidgetId) -> Entry {
+    fn entry(&self, app: &App, id: WidgetId, role: Role) -> Entry {
         let active = app.active_descendant();
+        let axis = app.arrow_axis(id).filter(|_| role == Role::TabList);
         Entry {
             editable: app.text_editable(id),
             active: active
                 .filter(|&node| app.focused() == Some(id) && node != id && self.holds(app, node)),
+            orientation: axis.map(|axis| match axis {
+                Direction::Row => Orientation::Horizontal,
+                Direction::Column => Orientation::Vertical,
+            }),
         }
     }
 
@@ -833,6 +839,8 @@ struct Entry {
     editable: bool,
     /// The node that its other keys act on while this one has the focus.
     active: Option<WidgetId>,
+    /// The way a tab list runs, when its arrow keys follow one.
+    orientation: Option<Orientation>,
 }
 
 /// How much of a node an update tells.
@@ -1059,6 +1067,9 @@ fn build_node(node: &SemanticsNode, scale: f32, entry: Entry) -> Node {
     }
     if let Some(size) = node.set_size {
         out.set_size_of_set(size);
+    }
+    if let Some(orientation) = entry.orientation {
+        out.set_orientation(orientation);
     }
     // AccessKit counts heading levels from zero, and the projection from 1.
     if let Some(level) = node.level {

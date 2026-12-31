@@ -26,7 +26,7 @@ use crate::paint::{DisplayList, ExternalTable, FrameKey, FrameMoves};
 use crate::reactive::runtime::Scope;
 use crate::reactive::{self, DeferredWakes, Owner, Read, RenderEffect};
 use crate::semantics::{A11yChanges, Announcement, SemanticsNode};
-use crate::style::WritingDirection;
+use crate::style::{Direction, WritingDirection};
 use crate::theme::{ColorScheme, ColorValue, Theme};
 use crate::timer::{self, Clock, TimerBook};
 use crate::tree::paint_pass::LateClipRetest;
@@ -3215,6 +3215,17 @@ impl App {
     /// or when neither the element nor the widget reports a role for it.
     pub fn semantics_node(&self, id: WidgetId) -> Option<SemanticsNode> {
         self.surface.tree.semantics_node(id)
+    }
+
+    /// Returns the axis whose arrow keys move the focus inside `id`, which
+    /// [`Element::navigate_with_arrows`](crate::element::Element::navigate_with_arrows)
+    /// sets.
+    ///
+    /// An accessibility backend tells it as the direction of a tab list.
+    /// Returns [`None`] when the arrows do nothing there, when all of them
+    /// move the focus, and when the node is gone.
+    pub fn arrow_axis(&self, id: WidgetId) -> Option<Direction> {
+        self.surface.tree.arrow_axis(id)
     }
 
     /// Returns whether [`App::semantics_node`] projects `id`, without

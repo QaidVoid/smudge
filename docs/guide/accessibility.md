@@ -89,7 +89,7 @@ let progress = panel()
     .accessible_range(move || ValueRange { value: done.get(), min: 0.0, max: 1.0 });
 ```
 
-The tabs and the options of a dropdown report their place among the others. A list of your own reports its rows the same way the virtual lists do: give the list `Role::List` and `accessible_set_size(count)`, and each row `Role::ListItem` and `accessible_position(index)`, counted from zero, so a screen reader announces place 39 as "item 40 of 3,000". Both accept a closure, for a count that grows or a row whose place moves.
+The tabs and the options of a dropdown report their place among the others, and a tab list tells whether it runs across or down, which it takes from `navigate_with_arrows`. A list of your own reports its rows the same way the virtual lists do: give the list `Role::List` and `accessible_set_size(count)`, and each row `Role::ListItem` and `accessible_position(index)`, counted from zero, so a screen reader announces place 39 as "item 40 of 3,000". Both accept a closure, for a count that grows or a row whose place moves.
 
 Four more builders cover what a name and a role leave out. `accessible_value` sets what a control holds, such as the choice a combo box shows, `accessible_description` adds a longer description after the name, as a tooltip's text, `accessible_selected` marks the picked option of a list box, and `accessible_expanded` tells whether what a node opens, such as a menu or a list, is open. Each accepts a closure. The menus, the dropdown and `tooltip_text` set them for you.
 

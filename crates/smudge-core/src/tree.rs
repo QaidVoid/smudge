@@ -32,8 +32,8 @@ use crate::semantics::{
 };
 use crate::style::Length;
 use crate::style::{
-    ComputedText, Display, Edges, FontSize, LayoutProps, PaintProps, Position, PropSet, Style,
-    StyleField, WritingDirection,
+    ComputedText, Direction, Display, Edges, FontSize, LayoutProps, PaintProps, Position, PropSet,
+    Style, StyleField, WritingDirection,
 };
 use crate::text::TextScale;
 use crate::theme::{ColorScheme, Theme};
@@ -4377,6 +4377,14 @@ impl WidgetTree {
             }
         }
         roots
+    }
+
+    /// See [`App::arrow_axis`](crate::app::App::arrow_axis).
+    pub(crate) fn arrow_axis(&self, id: WidgetId) -> Option<Direction> {
+        match self.nodes.get(id)?.handlers.arrows? {
+            interaction::ArrowNav::Axis(axis) => Some(axis),
+            interaction::ArrowNav::Linear => None,
+        }
     }
 
     /// Returns whether `id` projects: it is live, nothing above or at it is

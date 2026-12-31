@@ -5,6 +5,7 @@ use accesskit_android::jni::{Env, errors::Result, objects::JObject, signature::M
 use smudge_core::app::App;
 use smudge_core::editor::FocusedEditor;
 use smudge_core::semantics::{Role, SemanticsNode};
+use smudge_core::style::Direction;
 use smudge_core::tree::WidgetId;
 
 /// Android's number for the action that copies the selected text.
@@ -76,7 +77,9 @@ impl Details {
     pub(super) fn of(app: &App, id: WidgetId, pastes: bool) -> Option<Details> {
         let node = app.semantics_node(id)?;
         let parent = node.parent.and_then(|parent| app.semantics_node(parent));
-        let along = |node: &SemanticsNode| node.role == Role::TabList;
+        let along = |node: &SemanticsNode| {
+            node.role == Role::TabList && app.arrow_axis(node.id) != Some(Direction::Column)
+        };
         let row = parent.as_ref().is_some_and(along);
         let line = |count: usize, across: bool, rest| {
             let count = number(count);

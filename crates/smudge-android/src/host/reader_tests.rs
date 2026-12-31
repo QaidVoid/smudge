@@ -740,6 +740,24 @@ fn a_tab_has_its_place_in_a_row_and_an_option_in_a_column() {
 }
 
 #[test]
+fn a_tab_has_its_place_in_a_column_where_the_tabs_run_down() {
+    use smudge_core::style::Direction;
+    let mut host = phone(|| {
+        panel().child(
+            panel()
+                .role(Kind::TabList)
+                .navigate_with_arrows(Direction::Column)
+                .accessible_set_size(3_usize)
+                .child(panel().role(Kind::Tab).accessible_position(2_usize)),
+        )
+    });
+    settle(&mut host);
+    let holder = details(&mut host, Kind::TabList).expect("the list has a node");
+    let item = details(&mut host, Kind::Tab).expect("the tab has a node");
+    assert_eq!((holder.size, item.place), (Some([3, 1]), Some([2, 0])));
+}
+
+#[test]
 fn a_heading_a_link_and_a_dialog_say_what_they_are() {
     let mut host = phone(|| {
         panel()
