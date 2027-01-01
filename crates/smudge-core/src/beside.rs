@@ -7,7 +7,7 @@ use crate::damage::DamageAccumulator;
 use crate::geometry::{Point, Rect, Size};
 use crate::paint::DisplayList;
 use crate::reactive::RwSignal;
-use crate::style::{Edges, WritingDirection};
+use crate::style::{Edges, WritingDirection, bounded_or};
 use crate::window::{PopupAlign, PopupPlace, PopupSide};
 
 use super::layout::{CONTENT_SIZED, Place};
@@ -409,24 +409,27 @@ impl WidgetTree {
     }
 
     /// Returns how far the shadows of `root` reach over its margin at each edge,
-    /// in whole logical pixels.
+    /// in whole logical pixels, also while it moves with a fade.
     pub(super) fn shadow_around(&self, root: WidgetId) -> Edges<f32> {
         let node = &self.nodes[root];
         let margin = node.layout.margin;
-        let mut reach = Edges::all(0.0_f32);
-        for shadow in node
-            .resolved
-            .paint
-            .shadows
-            .iter()
-            .flat_map(|all| all.iter())
-        {
+        let paint = &node.resolved.paint;
+        let [x, y, ..] = paint.fade_transform().unwrap_or_default().parts;
+        let (across, down) = (bounded_or(x, 0.0).abs(), bounded_or(y, 0.0).abs());
+        let past = |out: f32, margin: f32| (out - margin).ceil().clamp(0.0, MOST_SHADOW);
+        let mut reach = Edges {
+            top: past(down, margin.top),
+            right: past(across, margin.right),
+            bottom: past(down, margin.bottom),
+            left: past(across, margin.left),
+        };
+        for shadow in paint.shadows.iter().flat_map(|all| all.iter()) {
             let out = shadow.spread + shadow.blur.max(0.0) * 1.5;
-            let past = |out: f32, margin: f32| (out - margin).ceil().clamp(0.0, MOST_SHADOW);
-            reach.top = reach.top.max(past(out - shadow.offset.y, margin.top));
-            reach.right = reach.right.max(past(out + shadow.offset.x, margin.right));
-            reach.bottom = reach.bottom.max(past(out + shadow.offset.y, margin.bottom));
-            reach.left = reach.left.max(past(out - shadow.offset.x, margin.left));
+            let (x, y) = (shadow.offset.x, shadow.offset.y);
+            reach.top = reach.top.max(past(out - y + down, margin.top));
+            reach.right = reach.right.max(past(out + x + across, margin.right));
+            reach.bottom = reach.bottom.max(past(out + y + down, margin.bottom));
+            reach.left = reach.left.max(past(out - x + across, margin.left));
         }
         reach
     }

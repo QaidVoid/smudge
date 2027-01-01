@@ -204,6 +204,13 @@ menu, listbox, tooltip, toast { fade: spring(snappy); }
 
 One that fades out no longer takes input. With reduced motion there is no fade.
 
+[`fade-transform`](/reference/stylesheets#fade) moves them as they fade. This lets
+each one slide out of what it belongs to, also where it opens upwards:
+
+```css
+menu, listbox, tooltip { fade-transform: translate(0, -6px) scale(0.97); }
+```
+
 ## Bring your own marks and signs
 
 `mark-path` puts a shape of your own in the place of a check mark, an arrow

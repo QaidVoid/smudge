@@ -15,7 +15,8 @@ use smudge_core::widget::panel;
 use smudge_test::Harness;
 use smudge_text::{TextSystem, text_input};
 use smudge_widgets::{
-    Toast, Toasts, TooltipExt, button, column, dropdown, menu, menu_bar, menu_item, toast_host,
+    Toast, Toasts, TooltipExt, button, column, dropdown, menu, menu_bar, menu_item, modal,
+    toast_host,
 };
 
 const MS: Duration = Duration::from_millis(1);
@@ -245,6 +246,63 @@ fn a_toast_fades_and_takes_no_press_on_its_way_out() {
     scene.window.settle();
     assert!(scene.node(next).is_some());
     assert!(scene.play() <= 1);
+}
+
+#[test]
+fn every_popup_slides_in_and_ends_where_it_opens_without_the_rule() {
+    const SLIDES: &str = "menu, listbox, tooltip, toast, backdrop { fade: spring(smooth); }
+        menu, listbox, tooltip, toast, dialog { fade-transform: translate(0, -10px); }";
+    let top = |css: &str, name: &str, is_first: bool| {
+        let toasts = Toasts::new();
+        let (host, open) = (toasts.clone(), RwSignal::new(false));
+        let read = open.clone();
+        let mut scene = scene(css, move || {
+            let choices = || ["Apple", "Banana"].map(String::from).to_vec();
+            column()
+                .align_items(Align::Start)
+                .child(menu("Edit", || vec![menu_item("Cut", || {})]))
+                .child(dropdown(choices, RwSignal::new(0)).accessible_label("Fruit"))
+                .child(button("Save").tooltip_text("Save the map"))
+                .child(modal(read.clone(), || button("Close")))
+                .child(toast_host(&host))
+        });
+        let opener = match name {
+            "Cut" => Some("Edit"),
+            "Banana" => Some("Fruit"),
+            _ => None,
+        };
+        if let Some(at) = opener.map(|opener| scene.middle(opener)) {
+            scene.window.click(at);
+        }
+        match name {
+            "Save the map" => {
+                let over = scene.middle("Save");
+                scene.window.move_to(over);
+                scene.window.advance(TOOLTIP_DELAY);
+            }
+            "Close" => open.set(true),
+            "Saved" => toasts.show("Saved"),
+            _ => {}
+        }
+        scene.window.frame();
+        scene.window.frame();
+        if !is_first {
+            scene.play();
+            scene.window.settle();
+        }
+        let shown = scene.node(|node| {
+            [&node.label, &node.value]
+                .iter()
+                .any(|text| text.as_deref() == Some(name))
+        });
+        shown.unwrap_or_else(|| panic!("{name} shows")).bounds.y0
+    };
+    for name in ["Cut", "Banana", "Save the map", "Close", "Saved"] {
+        let rest = top("", name, false);
+        assert!((rest - top(SLIDES, name, false)).abs() < 0.1, "{name}");
+        let start = top(SLIDES, name, true);
+        assert!((5.0..=10.0).contains(&(rest - start)), "{name}: {start}");
+    }
 }
 
 #[test]

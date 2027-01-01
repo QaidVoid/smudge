@@ -13,8 +13,8 @@
 use crate::filter::{self, Filter};
 use crate::geometry::{Point, Rect};
 use crate::paint::Shift;
-use crate::style::Style;
-use crate::transform::Affine;
+use crate::style::{Style, bounded_or};
+use crate::transform::{Affine, Transform};
 
 use super::{PaintedBounds, WidgetId, WidgetTree};
 
@@ -26,6 +26,18 @@ const OPEN: Rect = Rect {
     x1: 1.0e9,
     y1: 1.0e9,
 };
+
+/// The point that a transform leaves in place, as shares of the box, when
+/// nothing else names one.
+pub(super) const CENTER: Point = Point { x: 0.5, y: 0.5 };
+
+/// Returns the point of `rect` at these shares of its width and height.
+pub(super) fn pivot(rect: Rect, share: Point) -> Point {
+    Point {
+        x: rect.x0 + rect.width() * bounded_or(share.x, CENTER.x),
+        y: rect.y0 + rect.height() * bounded_or(share.y, CENTER.y),
+    }
+}
 
 /// How a plane is laid onto the one around it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +73,21 @@ fn are_apart(one: Rect, other: Rect, (across, down): (f32, f32)) -> bool {
 /// them.
 pub(super) fn opens(style: &Style) -> bool {
     let blurs = |filter: Filter| filter.parts[0] > 0.0;
-    style.paint.transform().is_some() || style.paint.filter().is_some_and(blurs)
+    style.paint.transform().is_some()
+        || style.paint.fade_transform().is_some()
+        || style.paint.filter().is_some_and(blurs)
+}
+
+/// A node that moves while it, or what it lies in, fades in or out.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Arriving {
+    pub(super) id: WidgetId,
+    /// Where it comes from and goes to.
+    pub(super) from: Transform,
+    /// How it is drawn when nothing fades.
+    pub(super) at_rest: Laid,
+    /// Whether it is drawn anew even if it lies where it did.
+    pub(super) is_changed: bool,
 }
 
 /// The plane that a node with a transform or a blur opens.
@@ -528,7 +554,92 @@ impl WidgetTree {
         if self.opened(id).is_some() {
             let number = self.nodes[id].plane;
             self.planes.free.push(number);
+            self.arriving.retain(|one| one.id != id);
         }
+    }
+
+    /// Notes where each node that moves with a fade is drawn now.
+    #[inline(never)]
+    pub(super) fn move_arriving(&mut self, planes: &Planes) {
+        for at in 0..self.arriving.len() {
+            let one = self.arriving[at];
+            self.arriving[at].is_changed = false;
+            let way = self.way_in(one.id);
+            let mut laid = one.at_rest;
+            if way != 1.0 {
+                laid.by = laid.by.then(self.step_of_arrival(planes, &one, way));
+            }
+            let before = planes.turned(self.plane(one.id), one.id);
+            if one.is_changed || before != Some(laid) {
+                self.turning.push((one.id, laid));
+            }
+        }
+    }
+
+    /// Returns how much of the way in `id` is: that of the nearest node that
+    /// fades out with it, or of the nearest one that faded in.
+    fn way_in(&self, id: WidgetId) -> f32 {
+        let mut nearest = None;
+        let mut at = Some(id);
+        while let Some(node) = at.and_then(|id| self.nodes.get(id)) {
+            if let Some(presence) = node.presence.as_deref() {
+                if presence.exiting() {
+                    return presence.way();
+                }
+                nearest = nearest.or(Some(presence.way()));
+            }
+            at = node.parent;
+        }
+        nearest.unwrap_or(1.0)
+    }
+
+    /// Returns the map of what is left of the way in for `one`, in its paint
+    /// coordinates.
+    fn step_of_arrival(&self, planes: &Planes, one: &Arriving, way: f32) -> Affine {
+        let node = &self.nodes[one.id];
+        let hung = self.hung_from(planes, one.id);
+        let own = node.resolved.paint.transform_origin();
+        let (share, goes_back) = hung.unwrap_or((CENTER, [false; 2]));
+        let share = own.unwrap_or(share);
+        let mut parts = one.from.parts;
+        for (part, rest) in parts.iter_mut().zip(Transform::new().parts) {
+            *part = rest + (bounded_or(*part, rest) - rest) * (1.0 - way);
+        }
+        for (distance, goes_back) in parts.iter_mut().zip(goes_back) {
+            if goes_back {
+                *distance = -*distance;
+            }
+        }
+        Transform { parts }.around(pivot(node.paint_rect, share))
+    }
+
+    /// Returns the point of the popup `id`, as shares of its box, that lies
+    /// nearest to what it hangs on, and whether it opened to the left and
+    /// upwards. Returns `None` for a node that hangs on nothing.
+    fn hung_from(&self, planes: &Planes, id: WidgetId) -> Option<(Point, [bool; 2])> {
+        let overlay = self.overlays.iter().find(|overlay| overlay.root == id)?;
+        let (node, host) = (&self.nodes[id], self.nodes.get(self.nodes[id].parent?)?);
+        let around = match host.plane {
+            0 => host.rect,
+            plane => planes.to_window(plane).rect(host.rect),
+        };
+        let (anchor, turns) = overlay.placement.anchor(around)?;
+        let middle = |from: f32, to: f32| (from + to) * 0.5;
+        let share = |at: f32, from: f32, length: f32| ((at - from) / length).clamp(0.0, 1.0);
+        let (rect, x, y) = (
+            node.rect,
+            middle(anchor.x0, anchor.x1),
+            middle(anchor.y0, anchor.y1),
+        );
+        let at = Point {
+            x: share(x, rect.x0, rect.width()),
+            y: share(y, rect.y0, rect.height()),
+        };
+        let goes_back = [
+            turns[0] && middle(rect.x0, rect.x1) < x,
+            turns[1] && middle(rect.y0, rect.y1) < y,
+        ];
+        Some((at, goes_back))
     }
 
     /// Tells what depends on where `id` is drawn that its transform is another

@@ -1232,6 +1232,14 @@ impl PaintProps {
         self.rare.as_ref()?.fade
     }
 
+    /// Returns the transform that a stylesheet sets with `fade-transform`, from
+    /// which the node comes while it fades in and to which it goes while it
+    /// fades out, or `None` when it sets none.
+    #[doc(hidden)]
+    pub fn fade_transform(&self) -> Option<Transform> {
+        self.rare.as_ref()?.fade_transform
+    }
+
     /// Returns `own`, the shape a mark has without a style, or the shape of
     /// `mark-path` in its place, stretched from its box of 12 by 12 over
     /// `area`.
@@ -1305,6 +1313,8 @@ pub(crate) struct Rare {
     pub(crate) content: Option<Rc<str>>,
     pub(crate) animation_duration: Option<Duration>,
     pub(crate) fade: Option<crate::animation::Spring>,
+    /// Where a fade in comes from and a fade out goes to.
+    pub(crate) fade_transform: Option<Transform>,
     /// The gradients in the place of the colors, by their [`GradientSlot`].
     pub(crate) gradients: [Option<Rc<BoxGradient>>; 3],
     pub(crate) transform: Option<Transform>,

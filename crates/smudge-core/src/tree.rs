@@ -1194,6 +1194,8 @@ pub(crate) struct WidgetTree {
     backdrops: slotmap::SecondaryMap<WidgetId, Backdrop>,
     /// Whether a node ever had a transform or a filter.
     transforms_mounted: bool,
+    /// The nodes that move while they or what they lie in fade.
+    arriving: Vec<turned::Arriving>,
     /// What the pointer is on, or `None` while a press reaches everything.
     pub(crate) pointer_on: Option<picture::Canvas>,
     /// How many overlays opened so far, which orders them within a layer.
@@ -1577,6 +1579,7 @@ impl WidgetTree {
             filters: slotmap::SecondaryMap::new(),
             backdrops: slotmap::SecondaryMap::new(),
             transforms_mounted: false,
+            arriving: Vec::new(),
             pointer_on: Some(picture::Canvas::WINDOW),
             overlay_count: 0,
             paint_queue: Vec::new(),

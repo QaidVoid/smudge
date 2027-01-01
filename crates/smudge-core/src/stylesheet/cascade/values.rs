@@ -330,6 +330,14 @@ pub(super) fn apply(
             };
             set_rare(style, fade, |rare| &mut rare.fade);
         }
+        FadeTransform => {
+            let transform = match (from, value) {
+                (Some((source, _)), _) => source.paint.fade_transform(),
+                (None, CssValue::Transform(transform)) => transform.as_deref().copied(),
+                _ => return,
+            };
+            set_rare(style, transform, |rare| &mut rare.fade_transform);
+        }
         Transform => {
             let transform = match (from, value) {
                 (Some((source, _)), _) => source.paint.transform(),

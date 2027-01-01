@@ -209,6 +209,16 @@ fn a_fade_takes_a_spring_as_a_transition_does() {
 }
 
 #[test]
+fn a_fade_transform_takes_what_a_transform_takes() {
+    for value in ["none", "translate(0, -6px) scale(0.97)", "rotate(4deg)"] {
+        let [fade, transform] = ["fade-transform", "transform"]
+            .map(|name| parse_property(name, value).unwrap()[0].1.clone());
+        assert_eq!(fade, transform, "{value}");
+    }
+    assert!(parse_property("fade-transform", "spring(smooth)").is_err());
+}
+
+#[test]
 fn a_mark_path_takes_path_data_and_how_to_draw_it() {
     let filled = |value: &str| {
         let declarations = parse_property("mark-path", value).unwrap();

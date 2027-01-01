@@ -335,6 +335,10 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
                 .map(|time| format!("{}s", time.as_secs_f64())),
         ),
         ("fade", paint.fade().map(spring)),
+        (
+            "fade transform",
+            paint.fade_transform().map(|from| format!("{from:?}")),
+        ),
     ] {
         if let Some(value) = value {
             add(name, true, value);

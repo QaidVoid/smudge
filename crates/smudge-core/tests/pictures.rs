@@ -17,6 +17,7 @@ use smudge_core::input::{
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
 use smudge_core::style::{Edges, Overflow, Shadow, pct, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_core::window::{
     BackProgress, Capability, Output, OutputId, PopupPlace, PopupSide, SurfaceError, SurfaceId,
@@ -468,6 +469,41 @@ fn a_menu_keeps_the_shadow_that_it_opened_with() {
     assert_eq!((place.shadow, size), (menu.place.shadow, menu.size));
     surface.frame();
     surface.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_menu_that_slides_has_room_for_that_in_its_surface() {
+    let open = signal(false);
+    let shown = open.clone();
+    let mut harness = Harness::new(400.0, 32.0, 1.0, move || {
+        let menu = || {
+            let menu = panel().width(px(100.0)).height(px(50.0)).background(MENU);
+            menu.style_name("list")
+        };
+        let button = panel().width(px(60.0)).height(px(32.0));
+        button.overlay(shown.clone(), Placement::Below, menu)
+    });
+    let css = "list { fade: spring(smooth); fade-transform: translate(0, -6px); }";
+    harness
+        .app()
+        .add_stylesheet(Stylesheet::parse("app.css", css));
+    beside(&mut harness);
+    open.set(true);
+    harness.frame();
+    let menu = one(opened(&mut harness));
+    let Edges { top, bottom, .. } = menu.place.shadow;
+    assert_eq!((top, bottom), (6.0, 6.0));
+    let mut tops = Vec::new();
+    for _ in 0..60 {
+        harness.advance(Duration::from_millis(16));
+        let mut surface = harness.surface(menu.id);
+        surface.frame();
+        surface.assert_matches_full_repaint();
+        let is_inked = |y: &u32| surface.pixel(50, *y).is_some_and(|ink| ink[3] > 0);
+        tops.extend((0..12).find(is_inked));
+    }
+    assert!(tops[0] < 3 && tops.is_sorted(), "{tops:?}");
+    assert_eq!(tops.last(), Some(&6));
 }
 
 #[test]

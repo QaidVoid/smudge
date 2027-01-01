@@ -128,6 +128,7 @@ properties! {
     Transition => ("transition", true, false),
     AnimationDuration => ("animation-duration", true, false),
     Fade => ("fade", true, false),
+    FadeTransform => ("fade-transform", true, false),
     Transform => ("transform", true, false),
     TransformOrigin => ("transform-origin", true, false),
     Filter => ("filter", true, false),
@@ -977,7 +978,7 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         }
         Transition | Fade => spring(input)?,
         AnimationDuration => duration(input)?,
-        Transform => V::Transform(transform(input)?),
+        Transform | FadeTransform => V::Transform(transform(input)?),
         TransformOrigin => V::Origin(origin(input)?),
         Filter | BackdropFilter => V::Filter(filter(input)?),
         Display => {

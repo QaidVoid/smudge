@@ -243,6 +243,7 @@ Default, desktop and app sheets can set these properties.
 | `text-align` | `start`, `center`, `end`, which follow the writing direction. The default stylesheets set `start` on controls: text fields, buttons, tabs, menus, dropdowns, tables, trees, toasts, code views and diff views among them. A text area ignores other values | Yes |
 | `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers | No |
 | `fade` | The values of `transition`. [Fades an element in and out](#fade) | No |
+| `fade-transform` | The values of `transform`. [Moves an element while it fades](#fade) | No |
 | `animation-duration` | A time in `s` or `ms`, such as `0.8s` or `800ms`. `0s` stops the motion. [Only for repeated motion](#repeated-motion) | No |
 | `--name` | Custom component values as above | Yes |
 
@@ -374,6 +375,27 @@ From the moment it closes, an element that fades out takes no input, gives
 the focus back and is gone for assistive technology. When it opens again
 during the fade, it is built anew and goes on from the opacity it had. An
 `enter` or `exit` in code goes before the rule. Reduced motion skips the fade.
+
+`fade-transform` names where the element comes from as it fades in and where it
+goes as it fades out. It takes what [`transform`](#transform) takes, and moves
+on the spring of the fade:
+
+```css
+menu, listbox, tooltip { fade: spring(snappy); fade-transform: translate(0, -6px) scale(0.97); }
+backdrop { fade: spring(snappy); }
+dialog { fade-transform: scale(0.96); }
+```
+
+- Write the distances for a popup that opens downwards, or for a submenu that
+  opens to the right. Where a popup opens upwards or to the left because there is
+  more room, its distance on that axis turns around.
+- A scale and a rotation start from the edge at what the popup hangs on, and from
+  the center of any other element. A `transform-origin` goes before both.
+- It needs a fade, which can be one of an element around it or one in code. The
+  `dialog` above moves with the fade of its `backdrop`. An element with a fade of
+  its own follows that one, until something around it fades out.
+- It comes on top of the `transform` of the element, and the layout does not
+  change. The pointer finds the element where it is drawn.
 
 ### Structural
 

@@ -5,11 +5,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use smudge_core::animation::Spring;
-use smudge_core::element::{Placement, for_each, show};
+use smudge_core::element::{IntoElement, Placement, for_each, show};
 use smudge_core::geometry::{Color, Point};
 use smudge_core::reactive::{RwSignal, prelude::*};
 use smudge_core::semantics::Role;
-use smudge_core::style::px;
+use smudge_core::style::{Edges, Length, WritingDirection, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::widget::panel;
 use smudge_test::Harness;
@@ -322,4 +322,232 @@ fn a_fade_out_that_swings_past_nothing_ends_there() {
             scene.window.assert_matches_full_repaint();
         }
     }
+}
+
+/// A window of 100 pixels with a node of 20 by 10 at `at`, and a black popup of
+/// 30 pixels that opens beside it by `placement`.
+fn popup(at: Point, placement: Placement, direction: WritingDirection, css: &str) -> Scene {
+    let open = RwSignal::new(false);
+    let read = open.clone();
+    let mut window = Harness::new(100.0, 100.0, 1.0, move || {
+        let square = || {
+            panel()
+                .style_name("square")
+                .width(px(30.0))
+                .height(px(30.0))
+                .background(Color::BLACK)
+        };
+        panel().writing_direction(direction).child(
+            panel()
+                .absolute()
+                .inset(Edges {
+                    top: px(at.y),
+                    left: px(at.x),
+                    right: Length::Auto,
+                    bottom: Length::Auto,
+                })
+                .width(px(20.0))
+                .height(px(10.0))
+                .overlay(read.clone(), placement, square),
+        )
+    });
+    let css = RwSignal::new(css.to_owned());
+    let read = css.clone();
+    window.app().bind_stylesheet(move || {
+        let sheet = Stylesheet::parse("app.css", &read.get());
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        sheet
+    });
+    window.settle();
+    Scene {
+        window,
+        css,
+        open,
+        built: Rc::default(),
+    }
+}
+
+impl Scene {
+    /// The box of everything that is not white, or `None` in a white window.
+    fn inked(&self) -> Option<[u32; 4]> {
+        let size = 0..100_u32;
+        let dark = size
+            .clone()
+            .flat_map(|y| size.clone().map(move |x| (x, y)))
+            .filter(|&(x, y)| self.window.pixel(x, y).is_some_and(|ink| ink[0] < 254));
+        dark.fold(None, |around, (x, y)| {
+            let [x0, y0, x1, y1] = around.unwrap_or([x, y, x, y]);
+            Some([x0.min(x), y0.min(y), x1.max(x), y1.max(y)])
+        })
+    }
+
+    /// Runs frames until nothing moves and returns the box of each that shows
+    /// something.
+    fn way(&mut self) -> Vec<[u32; 4]> {
+        let mut boxes = Vec::new();
+        for _ in 0..200 {
+            if !self.window.app().is_animating() {
+                return boxes;
+            }
+            self.window.advance(FRAME);
+            self.window.assert_matches_full_repaint();
+            boxes.extend(self.inked());
+        }
+        panic!("the fade never ends");
+    }
+}
+
+const SLIDE: &str = "square { fade: spring(smooth); fade-transform: translate(0, -12px); }";
+
+#[test]
+fn a_popup_slides_away_from_what_it_hangs_on_and_back() {
+    for (top, placement, from_below) in [
+        (10.0, Placement::Below, false),
+        (80.0, Placement::Below, true),
+        (80.0, Placement::Above, true),
+        (10.0, Placement::Above, false),
+        (80.0, Placement::At(Point::default()), true),
+    ] {
+        let at = Point { x: 10.0, y: top };
+        let mut scene = popup(at, placement, WritingDirection::LeftToRight, SLIDE);
+        scene.set(true);
+        let tops = |way: Vec<[u32; 4]>| way.iter().map(|ink| ink[1]).collect::<Vec<_>>();
+        let way = tops(scene.way());
+        let (first, last) = (way[0], way[way.len() - 1]);
+        assert!(first.abs_diff(last) > 4, "{placement:?} {way:?}");
+        assert!(way.is_sorted_by(|a, b| (a >= b) == from_below || a == b));
+        assert_eq!(scene.window.app().next_deadline(), None);
+
+        scene.set(false);
+        let way = tops(scene.way());
+        assert!(way.is_sorted_by(|a, b| (a <= b) == from_below || a == b));
+        assert!(way[way.len() - 1].abs_diff(last) > 8, "{way:?}");
+        assert_eq!(scene.inked(), None);
+    }
+}
+
+#[test]
+fn a_submenu_slides_to_the_side_that_it_opens_to() {
+    let css = "square { fade: spring(smooth); fade-transform: translate(-12px, 0); }";
+    for (left, direction, from_right) in [
+        (10.0, WritingDirection::LeftToRight, false),
+        (70.0, WritingDirection::LeftToRight, true),
+        (70.0, WritingDirection::RightToLeft, true),
+        (10.0, WritingDirection::RightToLeft, false),
+    ] {
+        let at = Point { x: left, y: 10.0 };
+        let mut scene = popup(at, Placement::After, direction, css);
+        scene.set(true);
+        let way = scene.way();
+        let (first, last) = (way[0][0], way[way.len() - 1][0]);
+        assert!(first.abs_diff(last) > 4, "{way:?}");
+        assert_eq!(first > last, from_right, "{left} {direction:?} {way:?}");
+    }
+}
+
+#[test]
+fn a_popup_grows_from_the_edge_at_what_it_hangs_on() {
+    let css = "square { fade: spring(smooth); fade-transform: scale(0.5); }";
+    for (top, edge, other) in [(10.0, 1, 3), (80.0, 3, 1)] {
+        let at = Point { x: 10.0, y: top };
+        let mut scene = popup(at, Placement::Below, WritingDirection::LeftToRight, css);
+        scene.set(true);
+        let way = scene.way();
+        let (first, last) = (way[0], way[way.len() - 1]);
+        assert!(first[edge].abs_diff(last[edge]) <= 1, "{way:?}");
+        assert!(first[other].abs_diff(last[other]) > 6, "{way:?}");
+    }
+    let css = &format!("{css} square {{ transform-origin: bottom; }}");
+    let at = Point { x: 10.0, y: 10.0 };
+    let mut scene = popup(at, Placement::Below, WritingDirection::LeftToRight, css);
+    scene.set(true);
+    let way = scene.way();
+    assert!(way[0][3].abs_diff(way[way.len() - 1][3]) <= 1, "{way:?}");
+}
+
+#[test]
+fn a_popup_that_opens_again_while_it_slides_goes_on_from_there() {
+    let at = Point { x: 10.0, y: 10.0 };
+    let mut scene = popup(at, Placement::Below, WritingDirection::LeftToRight, SLIDE);
+    scene.set(true);
+    let rest = scene.way().pop().expect("it shows")[1];
+    scene.set(false);
+    while scene.inked().is_some_and(|ink| ink[1] + 5 > rest) {
+        scene.window.advance(FRAME);
+    }
+    let before = scene.inked().expect("it still shows")[1];
+    scene.set(true);
+    let after = scene.inked().expect("it still shows")[1];
+    assert!(after.abs_diff(before) <= 2, "{before} and then {after}");
+    assert_eq!(scene.way().pop().expect("it shows")[1], rest);
+}
+
+#[test]
+fn what_lies_in_a_node_that_fades_moves_with_it() {
+    let (open, built) = (RwSignal::new(false), open_dialog);
+    let read = open.clone();
+    let mut window = Harness::new(100.0, 100.0, 1.0, move || built(read.clone()));
+    let css = "cover { fade: spring(smooth); } square { fade-transform: translate(0, 12px); }";
+    let sheet = Stylesheet::parse("app.css", css);
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    window.app().add_stylesheet(sheet);
+    window.settle();
+    let mut scene = Scene {
+        window,
+        css: RwSignal::new(String::new()),
+        open,
+        built: Rc::default(),
+    };
+    scene.set(true);
+    let way = scene.way();
+    assert!(way[0][1] > 35 && way[way.len() - 1][1] == 30, "{way:?}");
+    scene.set(false);
+    let way = scene.way();
+    assert!(way[way.len() - 1][1] > 38, "{way:?}");
+}
+
+fn open_dialog(open: RwSignal<bool>) -> impl IntoElement {
+    panel().overlay(open, Placement::Cover, || {
+        panel().style_name("cover").padding(px(30.0)).child(
+            panel()
+                .style_name("square")
+                .width(px(30.0))
+                .height(px(30.0))
+                .background(Color::BLACK),
+        )
+    })
+}
+
+#[test]
+fn nothing_moves_with_reduced_motion_or_without_a_fade() {
+    for (css, reduced) in [
+        (SLIDE, true),
+        ("square { fade-transform: translate(0, -12px); }", false),
+    ] {
+        let at = Point { x: 10.0, y: 10.0 };
+        let mut scene = popup(at, Placement::Below, WritingDirection::LeftToRight, css);
+        scene.window.app().set_reduced_motion(reduced);
+        scene.window.settle();
+        scene.set(true);
+        assert_eq!(scene.inked(), Some([10, 20, 39, 49]));
+        assert!(!scene.window.app().is_animating());
+        scene.set(false);
+        assert_eq!(scene.inked(), None);
+    }
+}
+
+#[test]
+fn the_pointer_finds_a_sliding_popup_where_it_is_drawn() {
+    let at = Point { x: 10.0, y: 10.0 };
+    let css = "square { fade: spring(smooth); fade-transform: translate(40px, 0); }";
+    let mut scene = popup(at, Placement::Below, WritingDirection::LeftToRight, css);
+    scene.set(true);
+    scene.window.advance(FRAME);
+    let [left, ..] = scene.inked().expect("it shows");
+    assert!(left > 20);
+    scene.window.click(Point { x: 12.0, y: 30.0 });
+    assert!(
+        !scene.open.read(|open| *open),
+        "a press beside it closes it"
+    );
 }

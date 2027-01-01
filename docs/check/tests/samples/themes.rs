@@ -403,7 +403,8 @@ fn a_theme_sets_how_controls_move() {
         progress { animation-duration: 3s; }
         text-caret { animation-duration: 0s; }
         switch-thumb { transition: spring(snappy); }
-        menu, listbox, tooltip, toast { fade: spring(snappy); }",
+        menu, listbox, tooltip, toast { fade: spring(snappy); }
+        menu, listbox, tooltip { fade-transform: translate(0, -6px) scale(0.97); }",
     );
     assert!(theme.diagnostics().is_empty(), "{:?}", theme.diagnostics());
     let mut app = smudge::core::App::new(config(), || panel().child(spinner()));

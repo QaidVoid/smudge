@@ -22,16 +22,16 @@ use std::collections::HashSet;
 
 use crate::animation::{ClipCorners, ClipSource};
 use crate::damage::DamageAccumulator;
-use crate::geometry::{Corners, Point, Rect};
+use crate::geometry::{Corners, Rect};
 use crate::paint::PaintOp;
-use crate::style::{FontSize, Part, bounded_or, shown_opacity};
+use crate::style::{FontSize, Part, shown_opacity};
 use crate::stylesheet::Ink;
 use crate::stylesheet::cascade::Parent;
 use crate::theme::ColorValue;
 use crate::widget::{PaintCx, PaintExternals, Widget};
 
 use super::picture::Damages;
-use super::turned::Laid;
+use super::turned::{Arriving, CENTER, Laid, pivot};
 use super::{
     Backdrop, ClipFootprint, ClipRetest, Dirty, HoverRetarget, PaintedBounds, UnacknowledgedClip,
     WidgetId, WidgetTree, retain_inset_clip_outer,
@@ -438,14 +438,23 @@ impl WidgetTree {
                     });
                 if let Some(before) = before_turn {
                     let rect = node.paint_rect;
-                    let share = node.resolved.paint.transform_origin().unwrap_or(CENTER);
-                    let by = turn.unwrap_or_default().around(Point {
-                        x: rect.x0 + rect.width() * bounded_or(share.x, CENTER.x),
-                        y: rect.y0 + rect.height() * bounded_or(share.y, CENTER.y),
-                    });
+                    let origin = node.resolved.paint.transform_origin();
+                    let by = turn
+                        .unwrap_or_default()
+                        .around(pivot(rect, origin.unwrap_or(CENTER)));
                     let blur = filter.map_or(0.0, |filter| filter.parts[0].max(0.0));
                     let laid = Laid { by, blur };
-                    if laid != before || refiltered {
+                    if !self.arriving.is_empty() {
+                        self.arriving.retain(|one| one.id != id);
+                    }
+                    if let Some(from) = node.resolved.paint.fade_transform() {
+                        self.arriving.push(Arriving {
+                            id,
+                            from,
+                            at_rest: laid,
+                            is_changed: refiltered,
+                        });
+                    } else if laid != before || refiltered {
                         self.turning.push((id, laid));
                     }
                 }
@@ -739,6 +748,9 @@ impl WidgetTree {
             damage.add_scrolled(&bounds, scroll);
         }
 
+        if !self.arriving.is_empty() {
+            self.move_arriving(&damage.planes);
+        }
         let mut turning = std::mem::take(&mut self.turning);
         for &(id, _) in &turning {
             self.damage_subtree(id, &mut damage);
@@ -801,9 +813,6 @@ impl WidgetTree {
         self.settled_eligibility_clips.clear();
     }
 }
-
-/// The point of a node that a transform leaves in place when nothing sets it.
-const CENTER: Point = Point { x: 0.5, y: 0.5 };
 
 impl WidgetTree {
     /// Adds the painted bounds of `root` and every node below it to `damage`.

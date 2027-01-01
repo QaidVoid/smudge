@@ -137,6 +137,25 @@ impl Placement {
         )
     }
 
+    /// Returns the rectangle that an overlay placed this way goes beside, where
+    /// `host` is that of its node, and whether it can go to the left and above of
+    /// it instead. Returns `None` for a place in the window.
+    pub(super) fn anchor(self, host: Rect) -> Option<(Rect, [bool; 2])> {
+        let corner = host.origin();
+        Some(match self {
+            Placement::Below | Placement::Above | Placement::BelowEnd | Placement::AboveEnd => {
+                (host, [false, true])
+            }
+            Placement::BelowRect(rect) => (rect.translated(corner), [false, true]),
+            Placement::After => (host, [true, false]),
+            Placement::At(at) => {
+                let (x, y) = (corner.x + at.x, corner.y + at.y);
+                (Rect::new(x, y, x, y), [true, true])
+            }
+            _ => return None,
+        })
+    }
+
     /// Returns the height that an overlay placed this way against `anchor` has
     /// inside a window of the height `window`.
     fn room(self, anchor: Rect, window: f32) -> f32 {

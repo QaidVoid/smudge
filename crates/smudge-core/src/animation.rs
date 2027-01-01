@@ -836,6 +836,9 @@ pub(crate) struct Presence {
     exiting: Option<Spring>,
     /// The factor of the first paint.
     start: f32,
+    /// How much of the way in the node is, from 0.0 to 1.0 and past it while the
+    /// spring swings.
+    way: f32,
     /// The motion of the factor, once the node has painted.
     factor: Option<Motion<1>>,
 }
@@ -843,11 +846,13 @@ pub(crate) struct Presence {
 impl Presence {
     /// The presence of a node that has not painted yet.
     pub(crate) fn new(enter: Option<Spring>, exit: Option<Spring>) -> Presence {
+        let start = if enter.is_some() { 0.0 } else { 1.0 };
         Presence {
             enter,
             exit,
             exiting: None,
-            start: if enter.is_some() { 0.0 } else { 1.0 },
+            start,
+            way: start,
             factor: None,
         }
     }
@@ -861,7 +866,14 @@ impl Presence {
     pub(crate) fn begin_at(&mut self, factor: f32) {
         if self.enter.is_some() {
             self.start = factor;
+            self.way = factor;
         }
+    }
+
+    /// How much of the way in the node was at the last update, from 0.0 to 1.0
+    /// and past it while the spring swings.
+    pub(crate) fn way(&self) -> f32 {
+        self.way
     }
 
     /// The factor at `now`, without moving it.
@@ -900,8 +912,10 @@ impl Presence {
         let ([factor], _, settled) = motion.step([target], now, jump, spring);
         if self.exiting.is_some() && factor <= 0.0 {
             *motion = Motion::rest(spring, [0.0], now, VALUE);
+            self.way = 0.0;
             return (0.0, false);
         }
+        self.way = factor as f32;
         (factor.clamp(0.0, 1.0) as f32, !settled)
     }
 }
