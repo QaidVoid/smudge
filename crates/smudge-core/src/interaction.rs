@@ -1422,7 +1422,7 @@ impl WidgetTree {
                 break;
             };
             if !node.interaction.has(Interaction::DISABLED)
-                && let Some(cursor) = node.cursor
+                && let Some(cursor) = node.cursor.or(node.resolved.paint.cursor())
                 && self.in_region(node, self.pointer)
             {
                 return cursor;

@@ -258,11 +258,15 @@ pub(super) fn apply(
         BorderTopLeftRadius
         | BorderTopRightRadius
         | BorderBottomRightRadius
-        | BorderBottomLeftRadius => {
+        | BorderBottomLeftRadius
+        | BorderStartStartRadius
+        | BorderStartEndRadius
+        | BorderEndEndRadius
+        | BorderEndStartRadius => {
             let next = if let Some((source, direction)) = from {
                 let radius = *corner_slot(
                     &mut source.paint.corner_radius.physical(direction),
-                    property,
+                    property.physical(direction),
                 );
                 Some(match radius {
                     RadiusValue::Token(token) => {
@@ -275,7 +279,7 @@ pub(super) fn apply(
             };
             if let Some(next) = next {
                 let mut corners = style.paint.corner_radius.physical(cx.direction);
-                *corner_slot(&mut corners, property) = next;
+                *corner_slot(&mut corners, property.physical(cx.direction)) = next;
                 style.paint.corner_radius = corners.into();
             }
         }
@@ -362,6 +366,14 @@ pub(super) fn apply(
             };
             style.paint.set_backdrop_filter(filter);
         }
+        Cursor => {
+            let cursor = match (from, value) {
+                (Some((source, _)), _) => source.paint.cursor(),
+                (None, CssValue::Cursor(cursor)) => *cursor,
+                _ => return,
+            };
+            set_rare(style, cursor, |rare| &mut rare.cursor);
+        }
         TransformOrigin => {
             let origin = match (from, value) {
                 (Some((source, _)), _) => source.paint.transform_origin(),
@@ -410,7 +422,8 @@ pub(super) fn apply(
                 }
             }
         }
-        PaddingTop | PaddingRight | PaddingBottom | PaddingLeft => set_edge(
+        PaddingTop | PaddingRight | PaddingBottom | PaddingLeft | PaddingInlineStart
+        | PaddingInlineEnd => set_edge(
             &mut style.layout.padding,
             from.map(|(style, d)| {
                 let edges = style.layout.padding.resolve(d);
@@ -429,7 +442,8 @@ pub(super) fn apply(
             property,
             css_len.and_then(length).map(Into::into),
         ),
-        MarginTop | MarginRight | MarginBottom | MarginLeft => set_edge(
+        MarginTop | MarginRight | MarginBottom | MarginLeft | MarginInlineStart
+        | MarginInlineEnd => set_edge(
             &mut style.layout.margin,
             from.map(|(style, d)| {
                 let edges = style.layout.margin.resolve(d);
@@ -466,7 +480,7 @@ pub(super) fn apply(
         AlignSelf => scalar!(layout.align_self, Align, Some),
         JustifyContent => scalar!(layout.justify_content, Justify, Some),
         Position => scalar!(layout.position, Position, Some),
-        Top | Right | Bottom | Left => set_edge(
+        Top | Right | Bottom | Left | InsetInlineStart | InsetInlineEnd => set_edge(
             &mut style.layout.inset,
             from.map(|(style, d)| (style.layout.inset, d)),
             cx.direction,

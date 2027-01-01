@@ -418,6 +418,92 @@ fn a_border_side_in_reading_order_follows_the_writing_direction() {
 }
 
 #[test]
+fn sides_and_corners_in_reading_order_are_those_of_the_physical_names() {
+    use smudge_core::style::WritingDirection;
+    let drawn = |css: &str, direction| {
+        let mut harness = Harness::new(120.0, 120.0, 1.0, || {
+            panel().child(panel().style_name("outer").child(square().class("side")))
+        });
+        harness.app().set_writing_direction(direction);
+        let css = format!(
+            "outer {{ position: relative; width: 100px; height: 60px; background: blue; }}
+                .side {{ background: red; }} {css}"
+        );
+        harness.app().add_stylesheet(sheet("side.css", &css));
+        harness.frame();
+        harness.png()
+    };
+    for (logical, left, right) in [
+        (
+            "outer { padding-inline-start: 9px; }",
+            "outer { padding-left: 9px; }",
+            "outer { padding-right: 9px; }",
+        ),
+        (
+            ".side { margin-inline-start: 7px; margin-inline-end: -3px; }",
+            ".side { margin-left: 7px; margin-right: -3px; }",
+            ".side { margin-right: 7px; margin-left: -3px; }",
+        ),
+        (
+            ".side { position: absolute; inset-inline-end: 20px; }",
+            ".side { position: absolute; right: 20px; }",
+            ".side { position: absolute; left: 20px; }",
+        ),
+        (
+            "outer { border-start-start-radius: 9px; border-start-end-radius: 20px;
+                border-end-end-radius: 14px; border-end-start-radius: 4px; }",
+            "outer { border-radius: 9px 20px 14px 4px; }",
+            "outer { border-radius: 20px 9px 4px 14px; }",
+        ),
+    ] {
+        for (direction, physical) in [
+            (WritingDirection::LeftToRight, left),
+            (WritingDirection::RightToLeft, right),
+        ] {
+            let same = drawn(logical, direction) == drawn(physical, direction);
+            assert!(same, "{logical} {direction:?}");
+            let plain = drawn(logical, direction) == drawn("", direction);
+            assert!(!plain, "{logical} {direction:?} changes nothing");
+        }
+    }
+}
+
+#[test]
+fn a_sheet_sets_the_cursor_unless_the_element_does() {
+    use smudge_core::window::{Cursor, ResizeEdge};
+    let mut harness = Harness::new(120.0, 120.0, 1.0, || {
+        panel()
+            .child(panel().style_name("link").child(square()))
+            .child(square().class("own").cursor(Cursor::Text))
+    });
+    let css = RwSignal::new(String::from(
+        "link { cursor: pointer; } .own { cursor: none; }",
+    ));
+    let read = css.clone();
+    harness
+        .app()
+        .bind_stylesheet(move || sheet("cursor.css", &read.get()));
+    harness.frame();
+    let mut own = Rect::default();
+    harness.app().visit_nodes(|_, _, rect| own = rect);
+    harness.move_to(Point { x: 5.0, y: 5.0 });
+    assert_eq!(harness.app().cursor(), Cursor::Pointer);
+    harness.move_to(Point {
+        x: own.x0 + 2.0,
+        y: own.y0 + 2.0,
+    });
+    assert_eq!(harness.app().cursor(), Cursor::Text);
+    harness.move_to(Point { x: 5.0, y: 5.0 });
+    css.set("link { cursor: nw-resize; }".into());
+    harness.frame();
+    let corner = Cursor::Resize(ResizeEdge::NorthWest);
+    assert_eq!(harness.app().cursor(), corner);
+    css.set("link { cursor: auto; }".into());
+    harness.frame();
+    assert_eq!(harness.app().cursor(), Cursor::Default);
+}
+
+#[test]
 fn the_app_root_keeps_the_viewport_despite_a_stylesheet_size() {
     let mut harness = Harness::new(120.0, 120.0, 1.0, panel);
     harness.app().add_stylesheet(sheet(

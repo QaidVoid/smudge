@@ -99,6 +99,10 @@ properties! {
     BorderTopRightRadius => ("border-top-right-radius", true, false),
     BorderBottomRightRadius => ("border-bottom-right-radius", true, false),
     BorderBottomLeftRadius => ("border-bottom-left-radius", true, false),
+    BorderStartStartRadius => ("border-start-start-radius", true, false),
+    BorderStartEndRadius => ("border-start-end-radius", true, false),
+    BorderEndEndRadius => ("border-end-end-radius", true, false),
+    BorderEndStartRadius => ("border-end-start-radius", true, false),
     BoxShadow => ("box-shadow", true, false),
     Opacity => ("opacity", true, false),
     Color => ("color", true, true),
@@ -109,11 +113,15 @@ properties! {
     PaddingRight => ("padding-right", true, false),
     PaddingBottom => ("padding-bottom", true, false),
     PaddingLeft => ("padding-left", true, false),
+    PaddingInlineStart => ("padding-inline-start", true, false),
+    PaddingInlineEnd => ("padding-inline-end", true, false),
     Margin => ("margin", true, false),
     MarginTop => ("margin-top", true, false),
     MarginRight => ("margin-right", true, false),
     MarginBottom => ("margin-bottom", true, false),
     MarginLeft => ("margin-left", true, false),
+    MarginInlineStart => ("margin-inline-start", true, false),
+    MarginInlineEnd => ("margin-inline-end", true, false),
     Gap => ("gap", true, false),
     RowGap => ("row-gap", true, false),
     ColumnGap => ("column-gap", true, false),
@@ -133,6 +141,7 @@ properties! {
     TransformOrigin => ("transform-origin", true, false),
     Filter => ("filter", true, false),
     BackdropFilter => ("backdrop-filter", true, false),
+    Cursor => ("cursor", true, false),
     Display => ("display", false, false),
     FlexDirection => ("flex-direction", false, false),
     FlexWrap => ("flex-wrap", false, false),
@@ -148,6 +157,8 @@ properties! {
     Right => ("right", false, false),
     Bottom => ("bottom", false, false),
     Left => ("left", false, false),
+    InsetInlineStart => ("inset-inline-start", false, false),
+    InsetInlineEnd => ("inset-inline-end", false, false),
     Width => ("width", false, false),
     Height => ("height", false, false),
     MaxWidth => ("max-width", false, false),
@@ -194,6 +205,7 @@ pub(crate) enum CssValue {
     Transform(Option<Rc<crate::transform::Transform>>),
     Origin(crate::geometry::Point),
     Filter(Option<Rc<crate::filter::Filter>>),
+    Cursor(Option<crate::window::Cursor>),
     Display(LayoutDisplay),
     Direction(Direction),
     Align(Option<Align>),
@@ -205,18 +217,45 @@ pub(crate) enum CssValue {
 }
 
 impl Property {
-    /// Returns the property of the side this one names in a box written in
-    /// `direction`, which is the property itself unless it names a side in
+    /// Returns the property of the side or the corner this one names in a box
+    /// written in `direction`, which is the property itself unless it names one in
     /// reading order.
     pub(crate) fn physical(&self, direction: WritingDirection) -> &Property {
-        match (self, direction) {
-            (Self::BorderInlineStartWidth, WritingDirection::LeftToRight)
-            | (Self::BorderInlineEndWidth, WritingDirection::RightToLeft) => &Self::BorderLeftWidth,
-            (Self::BorderInlineStartWidth, WritingDirection::RightToLeft)
-            | (Self::BorderInlineEndWidth, WritingDirection::LeftToRight) => {
-                &Self::BorderRightWidth
-            }
-            _ => self,
+        let (at_start, left, right) = match self {
+            Self::BorderInlineStartWidth => (true, &Self::BorderLeftWidth, &Self::BorderRightWidth),
+            Self::BorderInlineEndWidth => (false, &Self::BorderLeftWidth, &Self::BorderRightWidth),
+            Self::PaddingInlineStart => (true, &Self::PaddingLeft, &Self::PaddingRight),
+            Self::PaddingInlineEnd => (false, &Self::PaddingLeft, &Self::PaddingRight),
+            Self::MarginInlineStart => (true, &Self::MarginLeft, &Self::MarginRight),
+            Self::MarginInlineEnd => (false, &Self::MarginLeft, &Self::MarginRight),
+            Self::InsetInlineStart => (true, &Self::Left, &Self::Right),
+            Self::InsetInlineEnd => (false, &Self::Left, &Self::Right),
+            Self::BorderStartStartRadius => (
+                true,
+                &Self::BorderTopLeftRadius,
+                &Self::BorderTopRightRadius,
+            ),
+            Self::BorderStartEndRadius => (
+                false,
+                &Self::BorderTopLeftRadius,
+                &Self::BorderTopRightRadius,
+            ),
+            Self::BorderEndStartRadius => (
+                true,
+                &Self::BorderBottomLeftRadius,
+                &Self::BorderBottomRightRadius,
+            ),
+            Self::BorderEndEndRadius => (
+                false,
+                &Self::BorderBottomLeftRadius,
+                &Self::BorderBottomRightRadius,
+            ),
+            _ => return self,
+        };
+        if at_start == (direction == WritingDirection::LeftToRight) {
+            left
+        } else {
+            right
         }
     }
 }
@@ -709,6 +748,28 @@ fn origin(input: &str) -> Result<crate::geometry::Point, String> {
     }
 }
 
+/// The cursors by their names.
+const CURSORS: &[(&str, Option<crate::window::Cursor>)] = {
+    use crate::window::{Cursor, ResizeEdge};
+    &[
+        ("auto", None),
+        ("default", Some(Cursor::Default)),
+        ("pointer", Some(Cursor::Pointer)),
+        ("text", Some(Cursor::Text)),
+        ("none", Some(Cursor::Hidden)),
+        ("col-resize", Some(Cursor::ColumnResize)),
+        ("row-resize", Some(Cursor::RowResize)),
+        ("n-resize", Some(Cursor::Resize(ResizeEdge::North))),
+        ("e-resize", Some(Cursor::Resize(ResizeEdge::East))),
+        ("s-resize", Some(Cursor::Resize(ResizeEdge::South))),
+        ("w-resize", Some(Cursor::Resize(ResizeEdge::West))),
+        ("ne-resize", Some(Cursor::Resize(ResizeEdge::NorthEast))),
+        ("nw-resize", Some(Cursor::Resize(ResizeEdge::NorthWest))),
+        ("se-resize", Some(Cursor::Resize(ResizeEdge::SouthEast))),
+        ("sw-resize", Some(Cursor::Resize(ResizeEdge::SouthWest))),
+    ]
+};
+
 /// The most characters `content` holds, which is plenty for a sign.
 const CONTENT_LIMIT: usize = 64;
 
@@ -880,6 +941,10 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         | BorderTopRightRadius
         | BorderBottomLeftRadius
         | BorderBottomRightRadius
+        | BorderStartStartRadius
+        | BorderStartEndRadius
+        | BorderEndEndRadius
+        | BorderEndStartRadius
         | StrokeWidth => V::Length(length(input, false, false, false)?),
         StrokeLinecap => V::LineCap(keyword(
             input,
@@ -920,12 +985,12 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
             return expand_edges(MARGIN_EDGES, input, true, true, true).map_err(str::to_owned);
         }
         Inset => return expand_edges(INSET_EDGES, input, true, true, true).map_err(str::to_owned),
-        MarginTop | MarginRight | MarginBottom | MarginLeft | Top | Right | Bottom | Left => {
+        MarginTop | MarginRight | MarginBottom | MarginLeft | MarginInlineStart
+        | MarginInlineEnd | Top | Right | Bottom | Left | InsetInlineStart | InsetInlineEnd => {
             V::Length(length(input, true, true, true)?)
         }
-        PaddingTop | PaddingRight | PaddingBottom | PaddingLeft | RowGap | ColumnGap => {
-            V::Length(length(input, true, false, false)?)
-        }
+        PaddingTop | PaddingRight | PaddingBottom | PaddingLeft | PaddingInlineStart
+        | PaddingInlineEnd | RowGap | ColumnGap => V::Length(length(input, true, false, false)?),
         Gap => {
             let parts = space_values(input)?;
             let (row, column) = match *parts.as_slice() {
@@ -981,6 +1046,11 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         Transform | FadeTransform => V::Transform(transform(input)?),
         TransformOrigin => V::Origin(origin(input)?),
         Filter | BackdropFilter => V::Filter(filter(input)?),
+        Cursor => V::Cursor(keyword(
+            input,
+            CURSORS,
+            "expected a cursor such as pointer",
+        )?),
         Display => {
             if input.eq_ignore_ascii_case("none") {
                 return Err("display: none is unsupported; use Element::hidden".into());

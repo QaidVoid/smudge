@@ -1232,6 +1232,12 @@ impl PaintProps {
         self.rare.as_ref()?.fade
     }
 
+    /// Returns what the pointer looks like over the node when a stylesheet says
+    /// so with `cursor`.
+    pub(crate) fn cursor(&self) -> Option<crate::window::Cursor> {
+        self.rare.as_ref()?.cursor
+    }
+
     /// Returns the transform that a stylesheet sets with `fade-transform`, from
     /// which the node comes while it fades in and to which it goes while it
     /// fades out, or `None` when it sets none.
@@ -1315,6 +1321,7 @@ pub(crate) struct Rare {
     pub(crate) fade: Option<crate::animation::Spring>,
     /// Where a fade in comes from and a fade out goes to.
     pub(crate) fade_transform: Option<Transform>,
+    pub(crate) cursor: Option<crate::window::Cursor>,
     /// The gradients in the place of the colors, by their [`GradientSlot`].
     pub(crate) gradients: [Option<Rc<BoxGradient>>; 3],
     pub(crate) transform: Option<Transform>,

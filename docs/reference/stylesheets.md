@@ -220,6 +220,7 @@ Default, desktop and app sheets can set these properties.
 | `border` | Width, `solid` or `none`, and color or [gradient](#gradients) in any order. Also `none` alone | No |
 | `border-radius` | One to four lengths | No |
 | `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius` | Length | No |
+| `border-start-start-radius`, `border-start-end-radius`, `border-end-end-radius`, `border-end-start-radius` | Length for a corner in reading order. The first word names the top or the bottom, the second one where a line of text starts or ends | No |
 | `box-shadow` | `none` or comma-separated outer shadows. Each has signed x and y offsets, optional blur length, then optional signed spread. A color may precede or follow all lengths and defaults to `currentColor` | No |
 | `opacity` | Number clamped to 0 through 1 for the subtree | No |
 | `transform` | `none`, or `translate(x, y)`, `rotate(angle)`, `skew(x, y)` and `scale(x, y)`, each at most once and in this order. [Turns an element](#transform) | No |
@@ -230,8 +231,10 @@ Default, desktop and app sheets can set these properties.
 | `text-decoration`, `text-decoration-line` | `underline`, `none` | No |
 | `padding` | One to four lengths or percentages | No |
 | `padding-top`, `padding-right`, `padding-bottom`, `padding-left` | Length or percentage | No |
+| `padding-inline-start`, `padding-inline-end` | Length or percentage for the side where a line of text starts or ends | No |
 | `margin` | One to four signed lengths, signed percentages or `auto` | No |
 | `margin-top`, `margin-right`, `margin-bottom`, `margin-left` | Signed length, signed percentage or `auto` | No |
+| `margin-inline-start`, `margin-inline-end` | Signed length, signed percentage or `auto` for the side where a line of text starts or ends | No |
 | `gap` | One length or percentage for both axes, or row then column | No |
 | `row-gap`, `column-gap` | Length or percentage | No |
 | `min-width`, `min-height` | Size | No |
@@ -241,6 +244,7 @@ Default, desktop and app sheets can set these properties.
 | `font-style` | `normal`, `italic` | Yes |
 | `line-height` | Nonnegative number multiplying the font size | Yes |
 | `text-align` | `start`, `center`, `end`, which follow the writing direction. The default stylesheets set `start` on controls: text fields, buttons, tabs, menus, dropdowns, tables, trees, toasts, code views and diff views among them. A text area ignores other values | Yes |
+| `cursor` | `auto`, `default`, `pointer`, `text`, `none`, `col-resize`, `row-resize`, or the edge or corner that a drag resizes, from `n-resize` to `nw-resize`. `auto` leaves it to what is around the element. An element whose code sets a cursor, such as a link, keeps that one | No |
 | `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers | No |
 | `fade` | The values of `transition`. [Fades an element in and out](#fade) | No |
 | `fade-transform` | The values of `transform`. [Moves an element while it fades](#fade) | No |
@@ -416,6 +420,7 @@ None inherit by default.
 | `position` | `relative`, `absolute` |
 | `inset` | One to four signed lengths, signed percentages or `auto` |
 | `top`, `right`, `bottom`, `left` | Signed length, signed percentage or `auto` |
+| `inset-inline-start`, `inset-inline-end` | Signed length, signed percentage or `auto` for the side where a line of text starts or ends |
 | `width`, `height` | Size |
 | `max-width`, `max-height` | Size or `none` |
 | `overflow` | `visible`, `clip`, `scroll` |
