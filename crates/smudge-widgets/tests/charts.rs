@@ -465,6 +465,86 @@ fn the_tooltip_follows_its_value_when_the_chart_grows() {
     assert_eq!(texts(&grown), texts(&shown(WIDTH * 2.0)));
 }
 
+/// The box of the tooltip and the texts in it.
+fn tooltip(harness: &Harness) -> Option<(Rect, Vec<Rect>)> {
+    let mut ops = harness.list().items().iter().filter_map(|item| match item {
+        DisplayItem::Op(op) => Some(op),
+        _ => None,
+    });
+    let frame = ops.rfind(|op| matches!(op, PaintOp::StrokeRect { .. }))?;
+    let frame = frame.bounds();
+    let count = harness.list().items().iter();
+    let after = count.skip_while(|item| match item {
+        DisplayItem::Op(op @ PaintOp::StrokeRect { .. }) => op.bounds() != frame,
+        _ => true,
+    });
+    let inside = after.filter_map(|item| match item {
+        DisplayItem::Op(op @ PaintOp::Glyphs { .. }) => Some(op.bounds()),
+        _ => None,
+    });
+    Some((frame, inside.collect()))
+}
+
+#[test]
+fn a_tooltip_holds_its_texts_and_stays_on_a_narrow_chart() {
+    let trees = || {
+        let points = |up: f64| (1..12).map(f64::from).map(move |x| (x, up + x.sqrt()));
+        vec![
+            Series::points("Oak", points(1.0)),
+            Series::points("Birch", points(2.5)),
+        ]
+    };
+    let shares = || {
+        vec![
+            Series::new("Rent", [900.0]),
+            Series::new("Food", [420.0]),
+            Series::new("Travel", [310.0]),
+        ]
+    };
+    let directions = [WritingDirection::LeftToRight, WritingDirection::RightToLeft];
+    for direction in directions {
+        for kind in [ChartKind::Bar, ChartKind::Scatter, ChartKind::Pie] {
+            for width in [120.0, 155.0, 400.0] {
+                let mut harness = Harness::new(width, HEIGHT, 1.0, move || {
+                    let series = match kind {
+                        ChartKind::Scatter => trees(),
+                        ChartKind::Pie => shares(),
+                        _ => sales(),
+                    };
+                    panel()
+                        .width(pct(100.0))
+                        .height(pct(100.0))
+                        .writing_direction(direction)
+                        .child(
+                            chart(move || series.clone())
+                                .kind(kind)
+                                .width(pct(100.0))
+                                .height(pct(100.0)),
+                        )
+                });
+                harness.settle();
+                harness.press_key(Key::Tab);
+                let mut shown = 0;
+                for _ in 0..12 {
+                    harness.press_key(Key::ArrowRight);
+                    harness.settle();
+                    let Some((frame, texts)) = tooltip(&harness) else {
+                        continue;
+                    };
+                    let name = format!("{direction:?} {kind:?} {width}: {frame:?}");
+                    assert!(frame.x0 >= 0.0 && frame.x1 <= width, "{name}");
+                    shown += texts.len();
+                    for text in texts {
+                        let fits = text.x0 >= frame.x0 && text.x1 <= frame.x1;
+                        assert!(fits && text.y1 <= frame.y1, "{name} {text:?}");
+                    }
+                }
+                assert!(shown > 0, "{direction:?} {kind:?} {width}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_empty_chart_draws_nothing_and_takes_no_key() {
     let mut harness = harness(WritingDirection::LeftToRight, || {

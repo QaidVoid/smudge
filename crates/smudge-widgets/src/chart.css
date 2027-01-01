@@ -57,6 +57,8 @@ chart-legend-entry, chart-tooltip-row {
     font-size: 12px;
 }
 
+chart-tooltip-row { flex-wrap: wrap; }
+
 chart-swatch {
     width: 12px;
     height: 12px;

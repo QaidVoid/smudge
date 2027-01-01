@@ -1330,6 +1330,10 @@ pub(crate) fn charts_section(_g: &Gallery) -> Element<Panel> {
                         chart(trees)
                             .kind(ChartKind::Scatter)
                             .x_axis(Axis::new().title("Age"))
+                            .y_axis(
+                                Axis::new()
+                                    .format(|value| ((value * 10.0).round() / 10.0).to_string()),
+                            )
                             .accessible_label("Trees"),
                     ),
                     sized(

@@ -12,7 +12,7 @@ use smudge_core::paint::PaintOp;
 use smudge_core::path::{LineCap, LineJoin, Path, PathPaint, Stroke};
 use smudge_core::reactive::{Memo, RwSignal, prelude::*};
 use smudge_core::semantics::{Announcer, Politeness, Role, ScrollRoom, Semantics};
-use smudge_core::style::{Edges, Length, WritingDirection, px};
+use smudge_core::style::{Edges, Length, WritingDirection, pct, px};
 use smudge_core::theme::{ColorToken, ColorValue, Theme};
 use smudge_core::tree::Dirty;
 use smudge_core::widget::{PaintCx, Panel, Widget, panel};
@@ -537,7 +537,20 @@ fn legend(shared: &Rc<Shared>) -> Element<Panel> {
     )
 }
 
+/// How much room the tooltip leaves on its left or on its right to be beside
+/// what it tells about, or zero on the side that it reaches into.
+fn gap_beside((at, size, _): (Point, Size, ChartKind), is_left: bool) -> f32 {
+    match (at.x * 2.0 > size.width, is_left) {
+        (false, true) => at.x + BESIDE,
+        (true, false) => size.width - at.x + BESIDE,
+        _ => 0.0,
+    }
+}
+
 /// Tells the values of the stop under the pointer.
+///
+/// The room beside the tooltip gives way when the texts need it, so that the
+/// tooltip then covers a part of the chart instead of reaching out of it.
 fn tooltip(shared: &Rc<Shared>) -> Element<Panel> {
     let reading = {
         let shared = Rc::clone(shared);
@@ -562,33 +575,23 @@ fn tooltip(shared: &Rc<Shared>) -> Element<Panel> {
             Some((placed.scene.anchor(data, at), placed.size, data.kind))
         }
     };
-    let widest = place.clone();
-    panel()
+    let (slot, direction) = (place.clone(), shared.direction.clone());
+    let beside = move |is_first: bool| {
+        let (place, direction) = (place.clone(), direction.clone());
+        let gap = move || {
+            let is_left = is_first == (direction.get() == WritingDirection::LeftToRight);
+            place().map_or(0.0, |place| gap_beside(place, is_left))
+        };
+        let basis = gap.clone();
+        panel()
+            .basis(move || px(basis()))
+            .grow(move || if gap() > 0.0 { 0.0 } else { 1.0 })
+    };
+    let (before, after) = (beside(true), beside(false));
+    let told = panel()
         .style_name("chart-tooltip")
-        .absolute()
-        .responds_at(|_| false)
-        .inset(move || {
-            let mut inset = Edges::all(Length::Auto);
-            let Some((at, size, kind)) = place() else {
-                return inset;
-            };
-            if at.x * 2.0 > size.width {
-                inset.right = px(size.width - at.x + BESIDE);
-            } else {
-                inset.left = px(at.x + BESIDE);
-            }
-            let is_low = matches!(kind, ChartKind::Pie | ChartKind::Scatter);
-            if is_low && at.y * 2.0 > size.height {
-                inset.bottom = px(size.height - at.y);
-            } else {
-                inset.top = px(at.y);
-            }
-            inset
-        })
-        .max_width(move || {
-            let room = widest().map_or(0.0, |(at, size, _)| at.x.max(size.width - at.x));
-            px((room - BESIDE).max(0.0))
-        })
+        .shrink(0.0)
+        .max_width(pct(100.0))
         .child(show(
             move || titled.with(|reading| reading.title.is_some()),
             move || {
@@ -611,7 +614,29 @@ fn tooltip(shared: &Rc<Shared>) -> Element<Panel> {
                 },
             )
             .style_name("chart-tooltip-rows"),
-        )
+        );
+    panel()
+        .row()
+        .absolute()
+        .responds_at(|_| false)
+        .inset(move || {
+            let mut inset = Edges::all(px(0.0));
+            let Some((at, size, kind)) = slot() else {
+                return inset;
+            };
+            let is_low = matches!(kind, ChartKind::Pie | ChartKind::Scatter);
+            if is_low && at.y * 2.0 > size.height {
+                inset.top = Length::Auto;
+                inset.bottom = px(size.height - at.y);
+            } else {
+                inset.top = px(at.y);
+                inset.bottom = Length::Auto;
+            }
+            inset
+        })
+        .child(before)
+        .child(told)
+        .child(after)
 }
 
 /// The builder methods a [`chart`] adds to its element.
