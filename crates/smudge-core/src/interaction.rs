@@ -112,6 +112,16 @@ impl Interaction {
     /// A drag whose payload the node accepts is held over it.
     pub(crate) const DROP: u16 = 1 << 8;
 
+    /// The node or one below it has the focus, also through the hosts of
+    /// overlays.
+    pub(crate) const FOCUS_WITHIN: u16 = 1 << 9;
+
+    /// The node is the first child of its parent, while rules ask for that.
+    pub(crate) const FIRST_CHILD: u16 = 1 << 10;
+
+    /// The node is the last child of its parent, while rules ask for that.
+    pub(crate) const LAST_CHILD: u16 = 1 << 11;
+
     /// Returns whether `bit` is set.
     pub(crate) fn has(self, bit: u16) -> bool {
         self.0 & bit != 0

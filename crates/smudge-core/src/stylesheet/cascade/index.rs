@@ -25,6 +25,8 @@ pub(super) struct Index {
     /// The sizes that rules ask for.
     sizes: Vec<SizeFeature>,
     pub(super) ancestor_states: u8,
+    /// The conditions that rules test.
+    pub(super) conditions: u8,
 }
 
 #[derive(Clone)]
@@ -47,6 +49,8 @@ struct Buckets {
     ancestor_class_keys: HashMap<Rc<str>, Vec<Dependency>>,
     ancestor_other: Vec<Dependency>,
     ancestor_states: u8,
+    /// The conditions that its rows test.
+    conditions: u8,
     /// The sizes that its rows ask for.
     sizes: Vec<SizeFeature>,
 }
@@ -188,6 +192,8 @@ struct Row {
     /// One-based links keep the end of each bucket in the same word.
     next: Option<NonZeroUsize>,
     states: u8,
+    /// The states without which it counts.
+    absent: u8,
     layer: u8,
     /// Whether a size decides if it counts.
     sized: bool,
@@ -227,8 +233,14 @@ impl<'a> IndexedRule<'a> {
         self.source.origin
     }
 
-    pub(super) fn states(&self) -> u8 {
-        self.row.states
+    /// Returns whether it counts while the node has the states `active`.
+    pub(super) fn applies(&self, active: u8) -> bool {
+        active & self.row.states == self.row.states && active & self.row.absent == 0
+    }
+
+    /// Returns the states that decide whether it counts.
+    pub(super) fn watched(&self) -> u8 {
+        self.row.states | self.row.absent
     }
 
     pub(super) fn layer(&self) -> usize {
@@ -372,6 +384,7 @@ impl Index {
             .chain(self.desktop.iter().map(|sheet| (1, sheet)))
             .chain(self.app.iter().flatten().map(|sheet| (2, sheet)));
         self.ancestor_states = 0;
+        self.conditions = 0;
         self.sizes.clear();
         let mut count = 0;
         for (origin, sheet) in sheets {
@@ -385,6 +398,7 @@ impl Index {
             }
             let buckets = &self.sources[count].buckets;
             self.ancestor_states |= buckets.ancestor_states;
+            self.conditions |= buckets.conditions;
             self.sizes.extend_from_slice(&buckets.sizes);
             count += 1;
         }
@@ -573,7 +587,7 @@ impl Index {
         self.sources.iter().enumerate().any(|(source, sheet)| {
             sheet.buckets.candidates(&subject).any(|row| {
                 let rule = self.get(RowId { source, row });
-                rule.states() & states != 0 && matcher::matches(rule.selector(), id, lookup)
+                rule.watched() & states != 0 && matcher::matches(rule.selector(), id, lookup)
             })
         })
     }
@@ -673,9 +687,11 @@ impl Buckets {
             own_default,
             next: None,
             states,
+            absent: subject.absent,
             layer,
             sized,
         };
+        self.conditions |= subject.tested_conditions();
         for ancestor in ancestors {
             self.record_ancestor(ancestor);
         }
@@ -692,6 +708,7 @@ impl Buckets {
             && subject.classes.is_empty()
             && !subject.root
             && subject.conditions == 0
+            && subject.excluded.is_empty()
             && subject.additional_ancestors.is_empty()
             && ancestors.is_empty()
         {
@@ -718,15 +735,17 @@ impl Buckets {
 
     fn record_ancestor(&mut self, ancestor: &Compound) {
         if !ancestor.impossible {
-            self.ancestor_states |= ancestor.interactions;
+            self.ancestor_states |= ancestor.states();
+            self.conditions |= ancestor.tested_conditions();
             let dependency = Dependency {
                 name: ancestor.name.clone(),
                 classes: ancestor.classes.clone(),
                 root: ancestor.root,
-                states: ancestor.interactions,
-                conditions: ancestor.conditions,
+                states: ancestor.states(),
+                conditions: ancestor.tested_conditions(),
             };
-            for class in &*ancestor.classes {
+            let excluded = ancestor.excluded.iter().flat_map(|test| &*test.classes);
+            for class in ancestor.classes.iter().chain(excluded) {
                 self.ancestor_classes
                     .entry(class.clone())
                     .or_default()

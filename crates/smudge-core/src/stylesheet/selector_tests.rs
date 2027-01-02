@@ -32,6 +32,46 @@ fn selectors_record_node_tests_and_specificity_in_cascade_order() {
 }
 
 #[test]
+fn not_counts_its_most_specific_test_and_keeps_states_apart() {
+    let selectors = parse_selectors(
+        "button:not( .a.b , panel:CHECKED, :hover,:disabled ):not(:first-child)::selection, a",
+        None,
+    )
+    .unwrap();
+    assert_eq!(selectors.len(), 2, "its commas do not end the selector");
+    let subject = &selectors[0].compounds[0];
+    assert_eq!(selectors[0].specificity, (3, 2));
+    assert_eq!(subject.part, Some(Part::Selection));
+    assert_eq!(
+        subject.absent,
+        InteractionState::Hover as u8 | InteractionState::Disabled as u8
+    );
+    assert_eq!((subject.interactions, subject.conditions), (0, 0));
+    let [classes, panel, first] = &*subject.excluded else {
+        panic!("three tests besides the states");
+    };
+    assert_eq!(classes.classes.len(), 2);
+    assert_eq!(panel.name.as_deref(), Some("panel"));
+    assert_eq!(panel.conditions, Condition::Checked as u8);
+    assert_eq!(first.conditions, Condition::FirstChild as u8);
+}
+
+#[test]
+fn nesting_keeps_what_not_leaves_out_on_both_sides() {
+    let parents = parse_selectors("button:not(.a, :hover)", None).unwrap();
+    let nested = parse_selectors("&:not(.b, :active)", Some(&parents)).unwrap();
+    let [subject] = &*nested[0].compounds else {
+        panic!("one element");
+    };
+    assert_eq!(subject.excluded.len(), 2);
+    assert_eq!(
+        subject.absent,
+        InteractionState::Hover as u8 | InteractionState::Active as u8
+    );
+    assert!(parse_selectors("button:not(&)", Some(&parents)).is_err());
+}
+
+#[test]
 fn bare_and_child_relative_nesting_and_explicit_nesting_share_parent_list_specificity() {
     let parents = parse_selectors("dialog, panel.compact", None).unwrap();
     let selectors = parse_selectors("button, > button, &:disabled", Some(&parents)).unwrap();
@@ -129,6 +169,19 @@ fn unsupported_or_incomplete_selectors_have_diagnostics_and_close_hint() {
         "button,,label",
         ".1bad",
         "button*",
+        "button:not",
+        "button:not()",
+        "button:not(",
+        "button:not(.a",
+        "button:not (.a)",
+        "button:not(.a,)",
+        "button:not(.a .b)",
+        "button:not(> .a)",
+        "button:not(:not(.a))",
+        "button:not(::selection)",
+        "button:not(.a:hover)",
+        "button:not(:hover:active)",
+        "button:hover(.a)",
     ] {
         assert!(parse_selectors(source, None).is_err(), "{source}");
     }

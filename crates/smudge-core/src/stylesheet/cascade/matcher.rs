@@ -21,6 +21,13 @@ pub(crate) fn condition_bits(checked: Option<Checked>, selected: bool, expanded:
         | (expanded as u8 * Condition::Expanded as u8)
 }
 
+/// Returns the conditions that the tree keeps with the interaction state.
+pub(crate) fn place_bits(state: Interaction) -> u8 {
+    ((state.has(Interaction::FOCUS_WITHIN) as u8) * Condition::FocusWithin as u8)
+        | ((state.has(Interaction::FIRST_CHILD) as u8) * Condition::FirstChild as u8)
+        | ((state.has(Interaction::LAST_CHILD) as u8) * Condition::LastChild as u8)
+}
+
 /// The size of a container, on the axes that do not follow its content.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Contained {
@@ -96,7 +103,13 @@ fn compound<'a>(
             .iter()
             .all(|test| node.classes.contains(&test.as_ref()))
         && node.conditions & rule.conditions == rule.conditions
-        && (!check_state || node.states & rule.interactions == rule.interactions)
+        && (!check_state
+            || (node.states & rule.interactions == rule.interactions
+                && node.states & rule.absent == 0))
+        && !rule
+            .excluded
+            .iter()
+            .any(|test| compound(test, node, false, lookup))
         && rule
             .additional_ancestors
             .iter()

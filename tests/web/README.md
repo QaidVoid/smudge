@@ -34,7 +34,7 @@ of `web_boxes` after binding generation and size optimization with
 `wasm-opt --all-features -Oz --reorder-functions-by-name`. With Rust 1.100.1,
 `wasm-bindgen` 0.2.129, Binaryen 123 and `gzip -n -9` it has 2,319,421 bytes,
 and 2,395,137 without `--reorder-functions-by-name`. The web job sets a
-2,460,000-byte ceiling. The commands and the ceiling are in
+2,480,000-byte ceiling. The commands and the ceiling are in
 `.github/workflows/ci.yml`. When updating the workspace's
 `wasm-bindgen` version, update this crate's matching bindings, test runner and
 lockfile together.

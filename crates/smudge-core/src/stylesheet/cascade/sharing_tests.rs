@@ -141,7 +141,7 @@ fn last_unmount_and_sheet_or_media_changes_release_even_empty_lists() {
     cascade.match_node(b, &lookup);
     assert!(cascade.matches.node(b).is_some());
     let old = snapshot(&cascade, b);
-    cascade.replace_app(slot, sheet("aside { opacity: 1; }"));
+    cascade.replace_app(slot, sheet("aside:selected { opacity: 1; }"));
     assert!(old.upgrade().is_none());
     cascade.match_node(b, &lookup);
     assert!(cascade.matches.node(b).is_none());

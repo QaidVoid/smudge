@@ -52,9 +52,24 @@ replaces the earlier patch. Other fields still come from the cascade.
 | `:disabled` | Disabled state |
 | `:checked`, `:indeterminate` | Checked or mixed value respectively |
 | `:selected`, `:expanded` | Selected or expanded value respectively |
+| `:focus-within` | The focus is on the element or on something inside it, however it got there. A popup counts as inside its opener |
+| `:first-child`, `:last-child` | First or last child of its parent. Hidden children count |
+| `:not(.a, panel, :hover)` | None of the tests in the list |
 | `.pane button`, `.pane > button` | Descendant or direct child. Overlay ancestry passes through the host |
 | `a, b` | Either selector |
 | `::selection`, `::placeholder`, `::link`, `::code` | One painted part at the end of the rightmost compound |
+
+Each test in `:not()` is about the element itself, so it holds no
+combinator, `&`, part or other `:not()`. `:not(.a.b)` leaves out only
+elements with both classes. A state such as `:hover` stands alone in the
+list. A rule for an element without a state stays in the base layer, so
+`button:not(:hover)` does not win over `button:disabled`. `:not()` counts as
+much as the most specific test in it.
+
+`show` and `for_each` put their content in a slot of its own. For
+`:first-child` and `:last-child`, such content stands directly in the parent
+of the slot, and an empty slot is nothing. A slot with a name or a class is an
+element with children of its own.
 
 See [Style names](./style-names) for the elements and the properties
 each part reads. The part starts with the element's computed text and an
@@ -522,8 +537,8 @@ button { backgroun-color: red; padding: 4px; }
   final priority only for important declarations. Inline styling is
   per property. Desktop sheets are limited to appearance.
 - Selectors see the widget tree and overlay hosts. No IDs, attributes,
-  siblings, structural pseudo-classes, `:is()`, `:where()`, `:not()`,
-  `:focus` or `:focus-within`. Painted parts are not generated content.
+  siblings, `:nth-child()` and the like, `:is()`, `:where()` or `:focus`.
+  Painted parts are not generated content.
 - Only the listed values, properties and at-rules are supported. For
   visibility use `Element::hidden` in app code. For writing direction use
   `Element::writing_direction`. Neither `display: none` nor `direction`

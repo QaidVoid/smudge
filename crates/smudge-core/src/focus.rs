@@ -19,6 +19,7 @@ use crate::reactive::runtime::{ContextGuard, OwnerData};
 use crate::style::{Position, WritingDirection};
 use crate::widget::Widget;
 
+use super::cascade::StyleChange;
 use super::interaction::Interaction;
 use super::overlay::Layer;
 use super::{
@@ -932,6 +933,14 @@ impl WidgetTree {
             .filter(|id| !before.contains(id))
             .map(|&id| (id, true));
         let changes: Vec<(WidgetId, bool)> = left.chain(entered).collect();
+        for &(id, inside) in &changes {
+            let before = self.style_conditions(id);
+            if let Some(node) = self.nodes.get_mut(id)
+                && node.interaction.set(Interaction::FOCUS_WITHIN, inside)
+            {
+                self.styles_changed(StyleChange::Conditions(id, before));
+            }
+        }
         for (id, inside) in changes {
             let Some(owner) = self.owner(id).cloned() else {
                 continue;

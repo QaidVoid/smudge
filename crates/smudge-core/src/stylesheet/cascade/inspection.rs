@@ -41,6 +41,7 @@ impl Stylesheet {
                 if let Some(name) = &compound.name {
                     names.insert(name);
                 }
+                collect(&compound.excluded, names);
                 for chain in &*compound.additional_ancestors {
                     collect(&chain.compounds, names);
                 }
@@ -71,9 +72,8 @@ impl Cascade {
             .flat_map(move |origin| {
                 rows.iter().filter_map(move |&key| {
                     let row = self.index.get(key);
-                    (row.states() & active == row.states()
-                        && origin.is_none_or(|o| row.origin() == o))
-                    .then_some((key, origin.is_some()))
+                    (row.applies(active) && origin.is_none_or(|o| row.origin() == o))
+                        .then_some((key, origin.is_some()))
                 })
             })
     }

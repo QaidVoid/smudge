@@ -2,7 +2,7 @@ use crate::animation::{ClipSource, Spring, Transition};
 use crate::stylesheet::Stylesheet;
 use crate::stylesheet::cascade::{
     Cascade, CascadeResult, Contained, DesktopLoad, Inline, Parent, StyleEngine, StyleMetadata,
-    StyleNodes, Subject, condition_bits, state_bits,
+    StyleNodes, Subject, condition_bits, place_bits, state_bits,
 };
 
 use super::interaction::Interaction;
@@ -305,13 +305,20 @@ impl WidgetTree {
         true
     }
 
+    /// Returns the conditions that rules test.
+    pub(super) fn style_conditions_tested(&self) -> u8 {
+        self.cascade
+            .as_deref()
+            .map_or(0, |cascade| cascade.conditions())
+    }
+
     pub(super) fn conditions_for(&self, id: WidgetId) -> u8 {
         self.nodes.get(id).map_or(0, |node| {
             condition_bits(
                 node.a11y_checked,
                 node.a11y_extra.as_deref().and_then(|extra| extra.selected) == Some(true),
                 node.a11y_extra.as_deref().and_then(|extra| extra.expanded) == Some(true),
-            )
+            ) | place_bits(node.interaction)
         })
     }
 
@@ -319,7 +326,8 @@ impl WidgetTree {
         if !self.cascade_active() {
             return;
         }
-        let changed = before ^ self.conditions_for(id);
+        let tested = self.style_conditions_tested();
+        let changed = (before ^ self.conditions_for(id)) & tested;
         if changed == 0 {
             return;
         }
@@ -571,6 +579,7 @@ impl WidgetTree {
     }
 
     pub(super) fn rematch_all(&mut self) {
+        self.watch_ends();
         let mut pending: Vec<_> = self
             .nodes
             .iter()

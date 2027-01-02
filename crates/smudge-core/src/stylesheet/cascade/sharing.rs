@@ -82,6 +82,7 @@ impl Matches {
         &mut self,
         node: Subject<'_>,
         ancestor_states: u8,
+        conditions: u8,
         sizes: Box<[bool]>,
     ) -> Signature {
         let parent = match node.parent {
@@ -99,7 +100,7 @@ impl Matches {
             slot: node.slot,
             classes,
             root: node.root,
-            conditions: node.conditions,
+            conditions: node.conditions & conditions,
             states: node.states & ancestor_states,
             sizes,
         }
@@ -126,9 +127,12 @@ impl Cascade {
                 }
             }
         }
-        let key = self
-            .matches
-            .signature(node, self.index.ancestor_states, sizes);
+        let key = self.matches.signature(
+            node,
+            self.index.ancestor_states,
+            self.index.conditions,
+            sizes,
+        );
         let group = if let Some(group) = self.matches.groups.get(&key) {
             Rc::clone(group)
         } else {

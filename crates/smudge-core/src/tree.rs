@@ -55,6 +55,8 @@ pub(crate) mod container;
 mod display_list_pass;
 #[path = "tree_editor.rs"]
 mod editor;
+#[path = "ends.rs"]
+mod ends;
 #[path = "focus.rs"]
 pub(crate) mod focus;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1147,6 +1149,8 @@ pub(crate) struct WidgetTree {
     /// The size of the window that the rules of the stylesheets ask for.
     style_window: crate::stylesheet::cascade::Contained,
     containers: Option<Box<container::Containers>>,
+    /// The first and last children, while rules ask for them.
+    ends: Option<Box<ends::Ends>>,
     sheets: Option<Box<sheet::Sheets>>,
     #[cfg(feature = "devtools")]
     pub(crate) style_revision: u64,
@@ -1553,6 +1557,7 @@ impl WidgetTree {
             style_nodes: None,
             style_window: Default::default(),
             containers: None,
+            ends: None,
             sheets: None,
             #[cfg(feature = "devtools")]
             style_revision: 0,
@@ -1799,6 +1804,7 @@ impl WidgetTree {
                 self.taffy
                     .add_child(parent_taffy, taffy)
                     .expect("both layout nodes are live");
+                self.children_changed(parent);
             }
             None => {
                 self.root = Some(id);
@@ -2020,6 +2026,7 @@ impl WidgetTree {
             && let Some(parent_node) = self.nodes.get_mut(parent)
         {
             parent_node.children.retain(|child| *child != id);
+            self.children_changed(parent);
         }
 
         let mut order = Vec::new();
@@ -2157,6 +2164,9 @@ impl WidgetTree {
             self.part_styles.remove(&current);
             if let Some(containers) = &mut self.containers {
                 containers.forget(current);
+            }
+            if let Some(ends) = &mut self.ends {
+                ends.forget(current);
             }
             self.hover_clip_roots.remove(current);
             self.eligibility_clip_observations.remove(current);
@@ -2353,6 +2363,7 @@ impl WidgetTree {
         self.taffy
             .insert_child_at_index(parent_taffy, index, taffy)
             .expect("the parent and child are live and the index fits");
+        self.children_changed(new_parent);
         self.forget_extent(new_parent);
         self.taffy
             .set_style(taffy, self.node_taffy_style(id))
@@ -2387,6 +2398,7 @@ impl WidgetTree {
             .remove_child(parent_node.taffy, child_taffy)
             .expect("the live layout child belongs to the old parent");
         self.nodes[id].parent = None;
+        self.children_changed(parent);
 
         self.queue_subtree_damage(id);
         self.drop_moved_hoist(parent, child_taffy);
@@ -2466,6 +2478,7 @@ impl WidgetTree {
             self.queue_subtree_damage(id);
         }
         self.nodes[id].children = children;
+        self.children_changed(id);
         self.forget_extent(id);
         self.mark(id, Dirty::Layout);
         self.push_a11y(id);

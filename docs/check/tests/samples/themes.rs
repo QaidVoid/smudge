@@ -392,6 +392,44 @@ fn a_theme_brings_its_own_check_mark_and_close_sign() {
 }
 
 #[test]
+fn a_list_of_contacts_has_lines_between_its_rows() {
+    use smudge::core::stylesheet::Stylesheet;
+    use smudge::prelude::*;
+
+    let sheet = Stylesheet::parse(
+        "contacts.css",
+        ".contact:not(:last-child) { border-bottom-width: 1px; border-color: var(--border); }
+        .contact:first-child { border-radius: 8px 8px 0 0; }
+        .contact:last-child { border-radius: 0 0 8px 8px; }
+        .contact:focus-within { background: var(--surface-selected); }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    let names = RwSignal::new(vec!["Ada", "Ben", "Cleo"]);
+    let shown = names.clone();
+    let mut app = smudge::core::App::new(config(), move || {
+        let shown = shown.clone();
+        let contact = |_| panel().height(px(10.0)).class("contact").focusable();
+        column().child(for_each(move || shown.get(), |name| *name, contact))
+    });
+    app.add_stylesheet(sheet);
+    let lines = |app: &mut smudge::core::App| {
+        app.frame();
+        let mut lines = Vec::new();
+        app.visit_tree(|node| {
+            let details = app.node_details(node.id).expect("the node is mounted");
+            if details.styles.classes.contains(&"contact") {
+                let widths = details.resolved.layout.border_width;
+                lines.push(widths.resolve(WritingDirection::LeftToRight).bottom);
+            }
+        });
+        lines
+    };
+    assert_eq!(lines(&mut app), [1.0, 1.0, 0.0]);
+    names.set(vec!["Cleo", "Ada"]);
+    assert_eq!(lines(&mut app), [1.0, 0.0]);
+}
+
+#[test]
 fn a_theme_sets_how_controls_move() {
     use smudge::core::stylesheet::Stylesheet;
     use smudge::prelude::*;

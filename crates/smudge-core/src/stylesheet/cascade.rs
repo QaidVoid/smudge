@@ -39,6 +39,7 @@ use super::{tokens, variables};
 pub(crate) use desktop::DesktopLoad;
 pub(super) use index::DefaultRules;
 pub(crate) use matcher::condition_bits;
+pub(crate) use matcher::place_bits;
 pub(crate) use matcher::state_bits;
 pub(crate) use matcher::{Contained, Subject};
 
@@ -261,6 +262,8 @@ pub(crate) trait StyleEngine {
     fn active(&self) -> bool;
     fn ancestor_class_changed(&self, node: &Subject<'_>, class: &str) -> bool;
     fn ancestor_changed(&self, node: &Subject<'_>, states: u8, conditions: u8) -> bool;
+    /// Returns the conditions that rules test.
+    fn conditions(&self) -> u8;
     fn can_animate(&self, node: &Subject<'_>, dynamic: &[&'static str]) -> bool;
     fn wants_state(&self, id: WidgetId, node: &Subject<'_>, states: u8) -> bool;
     fn wants_state_with_lookup<'a>(
@@ -402,6 +405,10 @@ impl StyleEngine for Cascade {
 
     fn ancestor_changed(&self, node: &Subject<'_>, states: u8, conditions: u8) -> bool {
         self.index.ancestor_changed(node, states, conditions)
+    }
+
+    fn conditions(&self) -> u8 {
+        self.index.conditions
     }
 
     fn can_animate(&self, node: &Subject<'_>, dynamic: &[&'static str]) -> bool {
@@ -625,7 +632,7 @@ impl Cascade {
         });
         let states = rows
             .iter()
-            .fold(0, |bits, &row| bits | self.index.get(row).states());
+            .fold(0, |bits, &row| bits | self.index.get(row).watched());
         Some(Matched {
             rows,
             ends,
@@ -749,7 +756,7 @@ impl Cascade {
         };
         for &r in &matched.rows {
             let row = self.index.get(r);
-            if row.states() & active == row.states() {
+            if row.applies(active) {
                 row.declarations()
                     .iter()
                     .filter(|decl| !decl.important)
@@ -759,7 +766,7 @@ impl Cascade {
         for origin in [2, 1] {
             for &r in &matched.rows {
                 let row = self.index.get(r);
-                if row.origin() == origin && row.states() & active == row.states() {
+                if row.origin() == origin && row.applies(active) {
                     row.declarations()
                         .iter()
                         .filter(|decl| decl.important)
@@ -943,7 +950,7 @@ impl Cascade {
         for (layer, (hi, patch)) in matched.ends.iter().copied().zip(patches).enumerate() {
             for &r in &matched.rows[lo..hi] {
                 let row = self.index.get(r);
-                if row.states() & active == row.states() {
+                if row.applies(active) {
                     for decl in row
                         .declarations()
                         .iter()
@@ -967,7 +974,7 @@ impl Cascade {
         for origin in [2, 1] {
             for &r in &matched.rows {
                 let row = self.index.get(r);
-                if row.origin() == origin && row.states() & active == row.states() {
+                if row.origin() == origin && row.applies(active) {
                     for decl in row
                         .declarations()
                         .iter()

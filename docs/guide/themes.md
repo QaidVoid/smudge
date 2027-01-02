@@ -121,7 +121,21 @@ A class such as `.billing` is a name your app chooses.
 }
 ```
 
-The box is a child element. The placeholder and selection are parts the
+Other conditions ask where an element stands, what it holds, or what it is
+not. This draws a line between the rows of a list, rounds its ends and marks
+the row that has the focus:
+
+```css
+.contact:not(:last-child) { border-bottom-width: 1px; border-color: var(--border); }
+.contact:first-child { border-radius: 8px 8px 0 0; }
+.contact:last-child { border-radius: 0 0 8px 8px; }
+.contact:focus-within { background: var(--surface-selected); }
+```
+
+The ends follow the list as rows come, go and move, also when `for_each`
+builds the rows.
+
+In the first example, the box is a child element. The placeholder and selection are parts the
 input paints itself. Each part starts with the input's computed text,
 then gets its own rules. Look up [names, conditions and painted
 parts](/reference/style-names) before choosing a selector.

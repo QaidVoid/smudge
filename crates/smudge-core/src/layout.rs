@@ -120,6 +120,7 @@ impl WidgetTree {
         let kept_size = self.compare_measures();
         self.pair_related_eligibility_clips();
         let mut deferred_hover = self.hover_updates_wait_for_layout();
+        self.settle_ends();
         let sheet_hover = std::mem::take(&mut self.sheet_hover_dirty);
         let mut geometry_changed = false;
         let ran = match self.layout_pass(viewport) {

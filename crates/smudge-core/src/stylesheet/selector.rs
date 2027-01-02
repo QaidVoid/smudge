@@ -30,6 +30,9 @@ pub(crate) enum Condition {
     Indeterminate = 2,
     Selected = 4,
     Expanded = 8,
+    FocusWithin = 16,
+    FirstChild = 32,
+    LastChild = 64,
 }
 
 /// The tests on one node in a selector. An empty list of tests matches any node.
@@ -40,6 +43,10 @@ pub(crate) struct Compound {
     pub(crate) root: bool,
     pub(crate) interactions: u8,
     pub(crate) conditions: u8,
+    /// The states of `:not()` that the node may not have.
+    pub(crate) absent: u8,
+    /// The other tests of `:not()`, none of which the node may pass.
+    pub(crate) excluded: Rc<[Compound]>,
     pub(crate) part: Option<Part>,
     /// Independently required ancestry chains for this same subject. Each
     /// may match a different ancestor of the subject.
@@ -70,11 +77,23 @@ impl AncestorChain {
 impl Compound {
     fn size(&self) -> usize {
         1 + self.classes.len()
+            + self.excluded.iter().map(Compound::size).sum::<usize>()
             + self
                 .additional_ancestors
                 .iter()
                 .map(|chain| chain.size)
                 .sum::<usize>()
+    }
+
+    /// Returns the states that decide whether the compound matches.
+    pub(crate) fn states(&self) -> u8 {
+        self.interactions | self.absent
+    }
+
+    /// Returns the conditions that decide whether the compound matches.
+    pub(crate) fn tested_conditions(&self) -> u8 {
+        let excluded = self.excluded.iter().map(|test| test.conditions);
+        excluded.fold(self.conditions, |all, tests| all | tests)
     }
 
     fn combine(&mut self, other: &Self) -> Result<(), String> {
@@ -112,6 +131,13 @@ impl Compound {
                 .cloned()
                 .collect();
         }
+        if self.excluded.is_empty() {
+            self.excluded = Rc::clone(&other.excluded);
+        } else if !other.excluded.is_empty() {
+            let both = self.excluded.iter().chain(other.excluded.iter());
+            self.excluded = both.cloned().collect();
+        }
+        self.absent |= other.absent;
         self.root |= other.root;
         self.interactions |= other.interactions;
         self.conditions |= other.conditions;
@@ -479,7 +505,7 @@ fn parse_relative(cursor: &mut Cursor<'_>) -> Result<RelativeSelector, String> {
     let mut compounds = Vec::new();
     let mut combinators = Vec::new();
     loop {
-        let compound = parse_compound(cursor)?;
+        let compound = parse_compound(cursor, false)?;
         let has_part = compound.compound.part.is_some();
         compounds.push(compound);
         let separated = cursor.spaces()?;
@@ -505,9 +531,10 @@ fn parse_relative(cursor: &mut Cursor<'_>) -> Result<RelativeSelector, String> {
     }
 }
 
-fn parse_compound(cursor: &mut Cursor<'_>) -> Result<ParsedCompound, String> {
+fn parse_compound(cursor: &mut Cursor<'_>, in_not: bool) -> Result<ParsedCompound, String> {
     let mut parsed = ParsedCompound::default();
     let mut classes = Vec::new();
+    let mut excluded = Vec::new();
     let mut found = cursor.take('*');
     if !found && let Some(name) = cursor.ident()? {
         parsed.compound.name = Some(name.into());
@@ -538,8 +565,16 @@ fn parse_compound(cursor: &mut Cursor<'_>) -> Result<ParsedCompound, String> {
                 break;
             }
             let name = cursor.ident()?.ok_or("expected a pseudo-class name")?;
-            pseudo_class(&mut parsed.compound, &name)?;
-            parsed.specificity.0 += 1;
+            if name.eq_ignore_ascii_case("not") {
+                if in_not {
+                    return Err("':not()' cannot hold another ':not()'".into());
+                }
+                let specificity = parse_not(cursor, &mut parsed.compound, &mut excluded)?;
+                parsed.specificity = sum_specificity(parsed.specificity, specificity)?;
+            } else {
+                pseudo_class(&mut parsed.compound, &name)?;
+                parsed.specificity.0 += 1;
+            }
         } else {
             break;
         }
@@ -549,7 +584,53 @@ fn parse_compound(cursor: &mut Cursor<'_>) -> Result<ParsedCompound, String> {
         return Err(cursor.unsupported("selector"));
     }
     parsed.compound.classes = classes.into();
+    parsed.compound.excluded = excluded.into();
     Ok(parsed)
+}
+
+/// Parses the list of `:not()` and returns the greatest specificity in it.
+/// States go to `compound`, since they are tested when a style resolves, and
+/// the other tests to `excluded`.
+fn parse_not(
+    cursor: &mut Cursor<'_>,
+    compound: &mut Compound,
+    excluded: &mut Vec<Compound>,
+) -> Result<(u32, u32), String> {
+    if !cursor.take('(') {
+        return Err("expected '(' after ':not'".into());
+    }
+    let mut specificity = (0, 0);
+    loop {
+        cursor.spaces()?;
+        let test = parse_compound(cursor, true)?;
+        specificity = specificity.max(test.specificity);
+        if test.nesting != 0 {
+            return Err("':not()' cannot hold '&'".into());
+        }
+        let test = test.compound;
+        if test.part.is_some() {
+            return Err("':not()' cannot hold a pseudo-element".into());
+        }
+        if test.interactions == 0 {
+            excluded.push(test);
+        } else {
+            let state = Compound {
+                interactions: test.interactions,
+                ..Compound::default()
+            };
+            if test != state || !test.interactions.is_power_of_two() {
+                return Err("a state in ':not()' has to stand alone".into());
+            }
+            compound.absent |= test.interactions;
+        }
+        cursor.spaces()?;
+        if cursor.take(')') {
+            return Ok(specificity);
+        }
+        if !cursor.take(',') {
+            return Err("':not()' takes a list of tests on one element".into());
+        }
+    }
 }
 
 fn part(name: &str) -> Result<Part, String> {
@@ -579,6 +660,9 @@ fn pseudo_class(compound: &mut Compound, name: &str) -> Result<(), String> {
         "indeterminate" => compound.conditions |= Condition::Indeterminate as u8,
         "selected" => compound.conditions |= Condition::Selected as u8,
         "expanded" => compound.conditions |= Condition::Expanded as u8,
+        "focus-within" => compound.conditions |= Condition::FocusWithin as u8,
+        "first-child" => compound.conditions |= Condition::FirstChild as u8,
+        "last-child" => compound.conditions |= Condition::LastChild as u8,
         _ => {
             return Err(unknown_name(
                 "pseudo-class",
@@ -595,6 +679,10 @@ fn pseudo_class(compound: &mut Compound, name: &str) -> Result<(), String> {
                     "indeterminate",
                     "selected",
                     "expanded",
+                    "focus-within",
+                    "first-child",
+                    "last-child",
+                    "not",
                 ],
             ));
         }
