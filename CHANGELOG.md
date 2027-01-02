@@ -1,4 +1,20 @@
 
+## [0.8.1](https://github.com/QaidVoid/smudge/compare/v0.8.0...v0.8.1) - 2027-01-01
+
+### ⛰️  Features
+
+- *(a11y)* Tell which way a tab list runs - ([ba06645](https://github.com/QaidVoid/smudge/commit/ba0664585ae1ed50ddb8f0b904480b4628e503be))
+- *(core)* Name more sides and the cursor in stylesheets - ([4a832ed](https://github.com/QaidVoid/smudge/commit/4a832ed57f4a5676e6f1539823c9a9ff57c0a10a))
+- *(core)* Move an element while a stylesheet fades it - ([ac4a4b4](https://github.com/QaidVoid/smudge/commit/ac4a4b42bedefe83cc1633a17633381cb798e956))
+- *(core)* Style border sides in reading order - ([89d47af](https://github.com/QaidVoid/smudge/commit/89d47af35093add5d0f603939075783163fc0734))
+- *(widgets)* Put tabs in a column beside their panels - ([7dd8beb](https://github.com/QaidVoid/smudge/commit/7dd8bebb6b4902d698f0b29bdf27554f3b283604))
+- *(widgets)* Scroll tabs that do not fit - ([c45d504](https://github.com/QaidVoid/smudge/commit/c45d50444db77ffbceeea9b0b42c14fa419eb554))
+
+### 🐛 Bug Fixes
+
+- *(platform)* Keep the hover of an embedded app when a finger taps - ([8e0c4ea](https://github.com/QaidVoid/smudge/commit/8e0c4ea0537d48916a8dcb097a7cfe0f94fc3dc5))
+- *(widgets)* Keep the texts of a chart tooltip inside it - ([d9a475f](https://github.com/QaidVoid/smudge/commit/d9a475fb6cad5a3534ee8d7806434e89a38d0881))
+
 ## [0.8.0](https://github.com/QaidVoid/smudge/compare/v0.8.0-alpha.1...v0.8.0) - 2026-12-30
 
 ### ⛰️  Features
