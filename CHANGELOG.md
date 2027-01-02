@@ -1,4 +1,26 @@
 
+## [0.9.0](https://github.com/QaidVoid/smudge/compare/v0.8.1...v0.9.0) - 2027-01-02
+
+### ⛰️  Features
+
+- *(core)* Cast shadows into an element - ([c2b1888](https://github.com/QaidVoid/smudge/commit/c2b18882fe76cb902a7f3dca75b84fdd1dd80871))
+- *(core)* [**breaking**] Space out the letters of a text - ([1c13cd2](https://github.com/QaidVoid/smudge/commit/1c13cd2aaae9ff5ffb7c5761f07b85c30f5ebb9a))
+- *(core)* Give each property a transition of its own - ([d90ad57](https://github.com/QaidVoid/smudge/commit/d90ad575dc4812252dcb98659b8b3ebbec55f93b))
+- *(core)* Strike out the text of a label - ([792ace4](https://github.com/QaidVoid/smudge/commit/792ace40c1abdf9733ff3dbabbe5e590aa5e1214))
+- *(core)* Color the sides of a border on their own - ([0e2710f](https://github.com/QaidVoid/smudge/commit/0e2710f1c6c756ebe385e2047a5f8946f0062cb0))
+- *(core)* Match ends, focus within and :not() in stylesheets - ([5e0f2c4](https://github.com/QaidVoid/smudge/commit/5e0f2c4f885cf7c9506eed8ffeec776ef5ee21b8))
+- *(platform)* Open the file dialogs of Windows and macOS - ([4e2f04b](https://github.com/QaidVoid/smudge/commit/4e2f04b700848f3d1842fb8232fe161860b5de0b))
+- *(platform)* Open the file dialogs of a Linux desktop - ([892ef75](https://github.com/QaidVoid/smudge/commit/892ef75c1b7c168445d1ca86a13efdc14b760233))
+
+### 🐛 Bug Fixes
+
+- *(platform)* Close a still window at its frame limit on Linux - ([91572ae](https://github.com/QaidVoid/smudge/commit/91572ae2c815df24b5a993d16930ec14081f3630))
+
+### 🧪 Testing
+
+- *(platform)* Keep the reader tests steady on a busy machine - ([1609290](https://github.com/QaidVoid/smudge/commit/16092907a38c5ccc32b4acca23d781569d72c116))
+- *(platform)* Give each copied image a folder of its own - ([b434d19](https://github.com/QaidVoid/smudge/commit/b434d19b52de107842bed5e3a049786342ec8cad))
+
 ## [0.8.1](https://github.com/QaidVoid/smudge/compare/v0.8.0...v0.8.1) - 2027-01-01
 
 ### ⛰️  Features
