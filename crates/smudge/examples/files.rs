@@ -1,27 +1,19 @@
-//! Two ways to open a file picker, a drop zone for files from the file
-//! manager, and a list of the chosen and dropped paths, from which files can be
-//! dragged into other apps.
+//! Dialogs for files, a folder and a place to save, a drop zone for files from
+//! the file manager, and a list of the chosen and dropped paths, from which files
+//! can be dragged into other apps.
 //!
-//! Run with `cargo run --example files -p smudge`. "Open a file" calls
-//! rfd's synchronous picker on the window's thread, pausing the window
-//! until the dialog closes. On Linux, rfd tries the XDG desktop portal first
-//! and passes it a parent only if it can obtain a window identifier. If the
-//! portal is unavailable, rfd can use Zenity if installed, without a parent.
-//!
-//! "Open a file, window running" calls the picker without a parent on a
-//! thread of its own and sends the path back through a channel. The window
-//! keeps running when the picker does not block its event loop. On macOS,
-//! rfd runs the panel as a modal on the main thread, preventing normal
-//! interaction with the window until the panel closes.
+//! Run with `cargo run --example files -p smudge`. On Linux and the BSDs the
+//! dialogs are those of the desktop portal, and the window goes on beside them.
+//! Elsewhere rfd shows the dialog of the system over the window, which stands
+//! still until the dialog closes.
 
 use smudge::core::theme::ColorScheme;
 use std::path::{Path, PathBuf};
 
-use rfd::FileDialog;
-use smudge::core::channel::{UiSender, channel};
 use smudge::core::drag::{DragActions, DragPayload};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
+use smudge::files::{DialogResult, FileDialog, dialogs_supported};
 use smudge::prelude::*;
 use smudge::window::handle::with_window_handles;
 
@@ -33,23 +25,14 @@ const LIST_HEIGHT: f32 = 260.0;
 
 fn main() -> Result<(), PlatformError> {
     let paths = RwSignal::new(Vec::<PathBuf>::new());
-    let (picked, clear, zone) = (paths.clone(), paths.clone(), paths.clone());
+    let told = RwSignal::new(String::new());
 
     run_with(
         WindowAttributes::new()
             .title("Smudge files")
-            .size(Size::new(460.0, 560.0))
+            .size(Size::new(460.0, 600.0))
             .clear_color(Color::rgb(16, 17, 21)),
         move || {
-            let delivered = paths.clone();
-            let picker_busy = RwSignal::new(false);
-            let (picker_disabled, picker_finished) = (picker_busy.clone(), picker_busy.clone());
-            let picked_elsewhere = channel(move |path: Option<PathBuf>| {
-                picker_finished.set(false);
-                if let Some(path) = path {
-                    add_paths(&delivered, std::slice::from_ref(&path));
-                }
-            });
             column()
                 .padding(px(16.0))
                 .gap(Size {
@@ -57,81 +40,110 @@ fn main() -> Result<(), PlatformError> {
                     height: 12.0,
                 })
                 .width(pct(100.0))
-                .child(
-                    row()
-                        .gap(Size {
-                            width: 8.0,
-                            height: 0.0,
-                        })
-                        .child(button("Open a file").on_press(move || {
-                            if let Some(path) = pick_file() {
-                                add_paths(&picked, std::slice::from_ref(&path));
-                            }
-                        }))
-                        .child(
-                            button("Open a file, window running")
-                                .disabled(move || picker_disabled.get())
-                                .disabled_style(|p| p.opacity(0.5))
-                                .on_press(move || {
-                                    if !picker_busy.get()
-                                        && pick_file_unparented(picked_elsewhere.clone()).is_ok()
-                                    {
-                                        picker_busy.set(true);
-                                    }
-                                }),
-                        )
-                        .child(button("Clear").on_press(move || clear.set(Vec::new()))),
-                )
-                .child(drop_zone(zone))
+                .child(buttons(&paths, &told))
+                .child(label(move || told.get()))
+                .child(drop_zone(paths.clone()))
                 .child(chosen(paths))
         },
         |app| app.set_color_scheme(Some(ColorScheme::Dark)),
     )
 }
 
-/// Opens the file picker with the window supplied as its parent and returns
-/// the chosen path. On Linux, rfd passes a parent to the portal only if it can
-/// obtain a window identifier. The Zenity fallback does not use the parent.
-/// A Wayland window has a handle only in a build with the feature `gpu`, and
-/// without one the picker opens without a parent.
-///
-/// The call blocks until the dialog closes, so the press handler that calls it
-/// holds the window's thread for the dialog's lifetime. The dialog remembers the
-/// window, so only the path may leave the closure. An error from
-/// `with_window_handles`, such as a run before the window opened, answers
-/// `None` like a cancelled dialog.
-fn pick_file() -> Option<PathBuf> {
-    let dialog = FileDialog::new().set_title("Choose a file");
-    with_window_handles(|handles| dialog.set_parent(handles).pick_file())
-        .ok()
-        .flatten()
+fn buttons(paths: &RwSignal<Vec<PathBuf>>, told: &RwSignal<String>) -> impl IntoElement {
+    let button = |text: &'static str, run: fn(RwSignal<Vec<PathBuf>>, RwSignal<String>)| {
+        let (paths, told) = (paths.clone(), told.clone());
+        button(text).on_press(move || {
+            told.set(String::new());
+            run(paths.clone(), told.clone());
+        })
+    };
+    row()
+        .gap(Size {
+            width: 8.0,
+            height: 0.0,
+        })
+        .child(button("Open files", open_files))
+        .child(button("Open a folder", open_folder))
+        .child(button("Save the list", save_list))
+        .child(button("Clear", |paths, _| paths.set(Vec::new())))
 }
 
-/// Starts a picker on a thread of its own. The window keeps running when the
-/// picker does not block its event loop. On macOS, rfd runs the panel as a modal
-/// on the main thread, preventing normal interaction with the window until the
-/// panel closes.
+fn open_files(paths: RwSignal<Vec<PathBuf>>, told: RwSignal<String>) {
+    let done = move |answer: DialogResult<Vec<PathBuf>>| {
+        if let Some(files) = taken(answer, &told) {
+            add_paths(&paths, &files);
+        }
+    };
+    if dialogs_supported() {
+        FileDialog::new()
+            .title("Open files")
+            .filter("All files", &[])
+            .filter("Pictures", &["png", "jpg", "jpeg", "svg"])
+            .pick_files(done);
+    } else {
+        done(over_window(|dialog| dialog.pick_files()));
+    }
+}
+
+fn open_folder(paths: RwSignal<Vec<PathBuf>>, told: RwSignal<String>) {
+    let done = move |answer| {
+        if let Some(folder) = taken(answer, &told) {
+            add_paths(&paths, &[folder]);
+        }
+    };
+    if dialogs_supported() {
+        FileDialog::new().title("Open a folder").pick_folder(done);
+    } else {
+        done(over_window(|dialog| dialog.pick_folder()));
+    }
+}
+
+fn save_list(paths: RwSignal<Vec<PathBuf>>, told: RwSignal<String>) {
+    const NAME: &str = "files.txt";
+
+    let done = move |answer| {
+        let Some(place) = taken(answer, &told) else {
+            return;
+        };
+        let lines: String = paths.with(|paths| {
+            let lines = paths.iter().map(|path| format!("{}\n", path.display()));
+            lines.collect()
+        });
+        told.set(match std::fs::write(place, lines) {
+            Ok(()) => String::from("Saved"),
+            Err(error) => error.to_string(),
+        });
+    };
+    if dialogs_supported() {
+        FileDialog::new()
+            .title("Save the list")
+            .file_name(NAME)
+            .save_file(done);
+    } else {
+        done(over_window(|dialog| dialog.set_file_name(NAME).save_file()));
+    }
+}
+
+/// Returns what was chosen, and tells of a dialog that failed.
+fn taken<T>(answer: DialogResult<T>, told: &RwSignal<String>) -> Option<T> {
+    match answer {
+        DialogResult::Chosen(chosen) => Some(chosen),
+        DialogResult::Failed(error) => {
+            told.set(error.to_string());
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Shows the dialog of rfd over the window, and waits for its answer.
 ///
-/// The window's handles are lent on the window's thread and only until the
-/// closure returns, so this picker has no parent. There is no parent-relative
-/// stacking, and whether the window takes input depends on the dialog's modality.
-///
-/// The worker sends the chosen path through `picked`, or `None` on cancellation.
-/// On cancellation the handler leaves the list unchanged. Closing the window
-/// does not cancel the picker, so an external picker can stay open. The channel
-/// rejects sends after its owner is cleaned up. Results queued before cleanup
-/// may be discarded during shutdown.
-///
-/// # Errors
-///
-/// Returns an error if the worker thread cannot start.
-fn pick_file_unparented(picked: UiSender<Option<PathBuf>>) -> std::io::Result<()> {
-    std::thread::Builder::new()
-        .spawn(move || {
-            let path = FileDialog::new().set_title("Choose a file").pick_file();
-            let _ = picked.send(path);
-        })
-        .map(drop)
+/// The dialog remembers the window, so only the answer leaves the closure.
+fn over_window<T>(pick: impl FnOnce(rfd::FileDialog) -> Option<T>) -> DialogResult<T> {
+    with_window_handles(|handles| pick(rfd::FileDialog::new().set_parent(handles)))
+        .ok()
+        .flatten()
+        .map_or(DialogResult::Cancelled, DialogResult::Chosen)
 }
 
 /// Adds the paths to the list, skipping one the list already holds, so a
@@ -236,7 +248,7 @@ fn drop_zone(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
         }))
 }
 
-/// The list of the paths the picker chose and the drop zone received, which can be
+/// The list of the paths the dialogs gave and the drop zone received, which can be
 /// dragged into another app.
 fn chosen(paths: RwSignal<Vec<PathBuf>>) -> impl IntoElement {
     let (counted, empty, rows) = (paths.clone(), paths.clone(), paths.clone());

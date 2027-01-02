@@ -1,15 +1,23 @@
-//! Saving a file where the person chooses, sharing one with another app, and
-//! opening one that the person picks.
+//! Files that the person picks, in the dialogs of a desktop and the screens of
+//! Android.
 //!
-//! Only Android does this through these functions. Elsewhere [`supported`] is
-//! false and each request fails with [`FileError::Unsupported`]. A desktop app
-//! brings a dialog of its own and gives it the window as its parent, which
+//! [`FileDialog`] is for a desktop. It gives the app the path of a file or of a
+//! folder, which the app then reads or writes itself. So far only Linux and the
+//! BSDs have it, and [`dialogs_supported`] is false elsewhere. On Windows and macOS
+//! an app brings a dialog library and gives it the window as its parent, which
 //! `smudge_platform::handle` is for.
 //!
-//! None of it needs a permission, because the person names the file in a
-//! screen of the system.
+//! [`save`], [`share`], [`share_text`] and [`open`] are for Android. They hand
+//! over the content of a file and never a path. Elsewhere [`supported`] is false
+//! and each request fails with [`FileError::Unsupported`].
+//!
+//! All of it exists on every system, so shared code needs no `cfg`. None of it
+//! needs a permission, because the person names the file in a dialog of the
+//! system.
 //!
 //! # Examples
+//!
+//! On Android:
 //!
 //! ```
 //! use smudge_core::element::IntoElement;
@@ -40,6 +48,10 @@ use std::time::Duration;
 
 #[cfg(not(target_os = "android"))]
 use smudge_core::{reactive::Owner, timer};
+
+pub(crate) mod dialog;
+
+pub use dialog::{DialogError, DialogResult, FileDialog, dialogs_supported};
 
 /// How many bytes of a name are kept. File systems take 255, and a system adds
 /// a number to a name that is taken.

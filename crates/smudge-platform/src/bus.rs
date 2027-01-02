@@ -16,6 +16,8 @@ use crate::color_scheme::Appearance;
 #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
 mod atspi;
 mod connection;
+#[cfg(feature = "_window")]
+pub(crate) mod dialogs;
 #[cfg(all(feature = "kms", target_os = "linux"))]
 mod files;
 #[cfg(all(feature = "kms", target_os = "linux"))]
@@ -23,6 +25,8 @@ pub(crate) mod login;
 pub(crate) mod notices;
 #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
 pub(crate) mod reader;
+#[cfg(feature = "_window")]
+mod response;
 mod settings;
 mod wire;
 
@@ -59,6 +63,9 @@ pub(crate) enum Wish {
     End(u64),
     /// Posts a notification, or takes one away.
     Notice(Box<notices::Wish>, NewNotices),
+    /// Opens a file dialog, or closes one.
+    #[cfg(feature = "_window")]
+    Dialog(Box<dialogs::Wish>, NewDialogs),
     /// Tells of the windows that assistive technology reads.
     #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     Reader(reader::Wish),
@@ -71,6 +78,8 @@ impl Wish {
             #[cfg(target_os = "linux")]
             Wish::End(_) => true,
             Wish::Notice(wish, _) => matches!(**wish, notices::Wish::Cancel(_)),
+            #[cfg(feature = "_window")]
+            Wish::Dialog(wish, _) => matches!(**wish, dialogs::Wish::Close(_)),
             #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             Wish::Reader(reader::Wish::Remove(_) | reader::Wish::Leave) => true,
             _ => false,
@@ -97,6 +106,26 @@ trait Notify {
 
 /// Makes what serves the notifications.
 pub(crate) struct NewNotices(fn() -> Box<dyn Notify>);
+
+/// The part of the thread that serves the file dialogs, which is beside it for the reason
+/// that [`Notify`] gives.
+#[cfg(feature = "_window")]
+trait Pick {
+    /// Whether no dialog is open.
+    fn is_idle(&self) -> bool;
+
+    /// Does what the app wants, or refuses it without a session bus.
+    fn grant(&mut self, bus: Option<&mut Connection>, wish: dialogs::Wish);
+
+    fn hear(&mut self, bus: &mut Connection, message: &Message<'_>);
+
+    /// Goes on without a session bus.
+    fn lose(&mut self);
+}
+
+/// Makes what serves the file dialogs.
+#[cfg(feature = "_window")]
+pub(crate) struct NewDialogs(fn() -> Box<dyn Pick>);
 
 /// What waits for the thread, and the socket that wakes it.
 struct Post {
@@ -206,6 +235,8 @@ struct Loop {
     motions: Vec<(u64, Deliver<bool>)>,
     appearance: Appearance,
     notices: Option<Box<dyn Notify>>,
+    #[cfg(feature = "_window")]
+    dialogs: Option<Box<dyn Pick>>,
     #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
     readers: reader::Readers,
 }
@@ -223,6 +254,8 @@ impl Loop {
             motions: Vec::new(),
             appearance: Appearance::default(),
             notices: None,
+            #[cfg(feature = "_window")]
+            dialogs: None,
             #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             readers: reader::Readers::default(),
         }
@@ -259,6 +292,12 @@ impl Loop {
                 .notices
                 .as_ref()
                 .is_none_or(|notices| notices.is_idle());
+        #[cfg(feature = "_window")]
+        let idle = idle
+            && self
+                .dialogs
+                .as_ref()
+                .is_none_or(|dialogs| dialogs.is_idle());
         #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
         let idle = idle && self.readers.is_empty();
         idle || self.session.is_none()
@@ -331,6 +370,13 @@ impl Loop {
                 notices.grant(bus.as_mut(), *wish);
                 self.session = bus;
             }
+            #[cfg(feature = "_window")]
+            Wish::Dialog(wish, new) => {
+                let mut bus = self.session.take().or_else(self.open);
+                let dialogs = self.dialogs.get_or_insert_with(new.0);
+                dialogs.grant(bus.as_mut(), *wish);
+                self.session = bus;
+            }
             #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
             Wish::Reader(wish) => {
                 if self.readers.grant(wish)
@@ -401,6 +447,10 @@ impl Loop {
         if let Some(notices) = &mut self.notices {
             notices.lose();
         }
+        #[cfg(feature = "_window")]
+        if let Some(dialogs) = &mut self.dialogs {
+            dialogs.lose();
+        }
         #[cfg(all(feature = "a11y", feature = "_window", target_os = "linux"))]
         self.readers.lose();
         if waited {
@@ -418,8 +468,8 @@ impl Loop {
                 if let Some(at) = at {
                     let (_, asked) = self.asked.swap_remove(at);
                     self.learn(bus, message, asked);
-                } else if let Some(notices) = &mut self.notices {
-                    notices.hear(bus, message);
+                } else {
+                    self.pass(bus, message);
                 }
             }
             // The portal only broadcasts, so a signal that names this side as its
@@ -439,11 +489,18 @@ impl Loop {
                     self.turn(bus, on);
                 }
             }
-            _ => {
-                if let Some(notices) = &mut self.notices {
-                    notices.hear(bus, message);
-                }
-            }
+            _ => self.pass(bus, message),
+        }
+    }
+
+    /// Hands `message` to the parts that know by themselves whether it is theirs.
+    fn pass(&mut self, bus: &mut Connection, message: &Message<'_>) {
+        if let Some(notices) = &mut self.notices {
+            notices.hear(bus, message);
+        }
+        #[cfg(feature = "_window")]
+        if let Some(dialogs) = &mut self.dialogs {
+            dialogs.hear(bus, message);
         }
     }
 

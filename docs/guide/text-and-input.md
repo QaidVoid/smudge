@@ -1200,4 +1200,4 @@ let dialog = modal(open, move || {
 
 ## Drag and drop
 
-See [Drag and drop](/guide/drag-and-drop) for desktop file drops, typed drags between elements, reorderable lists, and parented file pickers.
+See [Drag and drop](/guide/drag-and-drop) for desktop file drops, typed drags between elements, reorderable lists, and file pickers.

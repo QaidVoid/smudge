@@ -128,6 +128,52 @@ fn reorderable_playlist() {
 }
 
 #[test]
+fn a_dialog_for_pictures() {
+    use std::path::PathBuf;
+
+    use smudge::files::{DialogResult, FileDialog};
+    use smudge::prelude::*;
+
+    fn open_button(pictures: RwSignal<Vec<PathBuf>>, problem: RwSignal<String>) -> impl IntoElement {
+        button("Add pictures").on_press(move || {
+            let (pictures, problem) = (pictures.clone(), problem.clone());
+            FileDialog::new()
+                .title("Add pictures")
+                .filter("Pictures", &["png", "jpg"])
+                .filter("All files", &[])
+                .pick_files(move |answer| match answer {
+                    DialogResult::Chosen(paths) => pictures.set(paths),
+                    DialogResult::Failed(error) => problem.set(error.to_string()),
+                    _ => {}
+                });
+        })
+    }
+
+    let _ = open_button;
+}
+
+#[test]
+fn a_dialog_to_save() {
+    use smudge::files::{DialogResult, FileDialog};
+    use smudge::prelude::*;
+
+    fn save(text: String, problem: RwSignal<String>) {
+        FileDialog::new()
+            .title("Save the notes")
+            .file_name("notes.txt")
+            .save_file(move |answer| {
+                if let DialogResult::Chosen(path) = answer
+                    && let Err(error) = std::fs::write(path, text)
+                {
+                    problem.set(error.to_string());
+                }
+            });
+    }
+
+    let _: fn(String, RwSignal<String>) = save;
+}
+
+#[test]
 fn the_parent_for_the_portal() {
     use smudge::window::handle::portal_parent;
 

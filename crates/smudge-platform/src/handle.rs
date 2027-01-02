@@ -1,6 +1,9 @@
 //! The open window's native handles, for a library that parents a native
 //! dialog, such as a file picker, to the window.
 //!
+//! On Linux and the BSDs an app needs neither for its file dialogs, which
+//! [`files::FileDialog`](crate::files::FileDialog) opens over the window.
+//!
 //! [`with_window_handles`] lends the handles of the window the calling code
 //! runs in to a closure. The configure step of [`run_with`](crate::run_with)
 //! and [`run_view_with`](crate::run_view_with), event handlers and timers all

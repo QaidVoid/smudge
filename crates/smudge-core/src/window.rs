@@ -1230,6 +1230,23 @@ pub fn current_handle() -> Option<WindowHandle> {
     book.shared.borrow().handle(book.id)
 }
 
+/// Returns the owner that lasts as long as the app, and the handle of the window that
+/// the running code belongs to, which for code in a popup is that of the window below.
+///
+/// They serve a request whose answer can come after the view that made it is gone, as a
+/// menu is once the person has chosen from it. Returns `None` with no live application
+/// above the running code. The web has no handle.
+#[doc(hidden)]
+pub fn origin() -> Option<(Owner, Option<WindowHandle>)> {
+    let roots = Owner::surface_roots();
+    let window = roots.iter().find_map(|root| {
+        let book = root.data().window_book.borrow().as_ref()?.upgrade()?;
+        let book = book.borrow();
+        (!book.popup).then(|| book.shared.borrow().handle(book.id))
+    });
+    Some((roots.last()?.clone(), window.flatten()))
+}
+
 /// Returns the window book selected by the shared app lookup.
 pub(crate) fn running_book() -> Option<Rc<RefCell<WindowBook>>> {
     runtime::app_service(|root| &root.window_book).map(|(_, book)| book)
@@ -1365,6 +1382,7 @@ pub(crate) fn report_role(book: &RefCell<WindowBook>, role: &SurfaceRole) {
         SurfaceRole::Layer(layer) => Some(layer.clone()),
         _ => None,
     };
+    book.popup = matches!(role, SurfaceRole::Popup(_));
     book.menu = matches!(role, SurfaceRole::Popup(place) if place.grab);
 }
 
@@ -1437,6 +1455,7 @@ pub(crate) fn new_book(
             title: None,
             icon: None,
             layer: None,
+            popup: false,
             menu: false,
             inhibiting: Rc::default(),
             frame_rates: Vec::new(),
@@ -1530,6 +1549,8 @@ pub(crate) struct WindowBook {
     icon: Option<Option<Image>>,
     /// How the surface of a desktop shell sits, with what is still queued.
     layer: Option<LayerAttributes>,
+    /// Whether the surface is a popup.
+    popup: bool,
     /// Whether the surface is a popup with a grab.
     menu: bool,
     /// Shared with every live request to keep the screen on.

@@ -939,6 +939,19 @@ impl Owner {
         Some((Owner { inner: owner }, Owner { inner: root }))
     }
 
+    /// Returns the root owners of the surface that the running code belongs to, of the
+    /// surface whose code opened that one, and so on up to the first surface of the app.
+    pub(crate) fn surface_roots() -> Vec<Owner> {
+        let mut roots = Vec::new();
+        let mut next = runtime::app_scope().map(|(_, root)| root);
+        while let Some(inner) = next {
+            let opener = inner.parent.as_ref().and_then(Weak::upgrade);
+            next = opener.and_then(|opener| opener.scope.app_root.borrow().upgrade());
+            roots.push(Owner { inner });
+        }
+        roots
+    }
+
     /// Clones the context of type `T` provided directly on this owner.
     ///
     /// Unlike [`use_context`], this does not look at parent owners. Use it

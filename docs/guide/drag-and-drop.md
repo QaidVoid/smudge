@@ -189,13 +189,76 @@ Drag a row over the top or bottom half of another row to move it before or after
 
 ## Opening a file picker
 
-From a press handler on the window thread, call `smudge::window::handle::with_window_handles` and pass the borrowed handles as the dialog's parent inside the closure. The `pick_file` function in `crates/smudge/examples/files.rs` shows the complete call. The **Open a file** button pauses the app's windows because its press handler waits for the dialog to close. See [Windows](/guide/windows#window-commands-and-cursors) for when the handles are available.
+`smudge::files::FileDialog` opens the dialog of the desktop on Linux and the BSDs, over the window that asks. It needs no library and no other crate, so a static program has it too. The app gets paths, and its windows go on while the dialog is open:
 
-Return the picked path from the closure, never the dialog. A dialog that took the handles as its parent may live only as long as the closure, because the dialog library copies the raw pointers and would use freed memory once the window is gone. The same holds for the future of an asynchronous dialog.
+```rust
+use std::path::PathBuf;
 
-On Linux the handles depend on the window system. An X11 window lends its number in every build. A Wayland window lends its surface only in a build with the feature `gpu`. Without it the closure runs all the same, but the handles tell the library that they are not supported, so a library such as rfd opens the dialog without a parent, and a warning in the log says so.
+use smudge::files::{DialogResult, FileDialog};
+use smudge::prelude::*;
 
-A program that asks the desktop portal itself needs no handles. `portal_parent` returns the text that the portal takes as `parent_window`, on X11 and on Wayland and in every build:
+fn open_button(pictures: RwSignal<Vec<PathBuf>>, problem: RwSignal<String>) -> impl IntoElement {
+    button("Add pictures").on_press(move || {
+        let (pictures, problem) = (pictures.clone(), problem.clone());
+        FileDialog::new()
+            .title("Add pictures")
+            .filter("Pictures", &["png", "jpg"])
+            .filter("All files", &[])
+            .pick_files(move |answer| match answer {
+                DialogResult::Chosen(paths) => pictures.set(paths),
+                DialogResult::Failed(error) => problem.set(error.to_string()),
+                _ => {}
+            });
+    })
+}
+```
+
+`pick_files` lets the person choose one or several files, `pick_file` one and `pick_folder` a folder. `save_file` asks for a place and writes nothing:
+
+```rust
+use smudge::files::{DialogResult, FileDialog};
+use smudge::prelude::*;
+
+fn save(text: String, problem: RwSignal<String>) {
+    FileDialog::new()
+        .title("Save the notes")
+        .file_name("notes.txt")
+        .save_file(move |answer| {
+            if let DialogResult::Chosen(path) = answer
+                && let Err(error) = std::fs::write(path, text)
+            {
+                problem.set(error.to_string());
+            }
+        });
+}
+```
+
+- **The start of the dialog.** `start_in` names the folder that it shows first, and `file_name` proposes a name to save under. The name is kept free of path separators and control characters.
+- **Types of files.** Each `filter` is an entry in the list of the dialog, and the first one is set at the start. The extensions are without the dot, and match in upper and lower case alike. An empty list shows every file. Check the file all the same, because many dialogs let the person pick another one.
+- **The answer belongs to the app.** It comes once, and also when the view that asked is gone, as a menu is after the click. So write it into signals that live as long as the app, such as those that `main` creates. When the window that asked closes, its dialog closes too and the answer is `DialogResult::Cancelled`. A popup does not count as that window.
+- **When there is no dialog.** `DialogResult::Failed` has the reason. `DialogError::Unavailable` is a desktop without a session bus, without the desktop portal or without a dialog program for it. `DialogError::Ended` is a portal that went away while its dialog was open. `DialogError::NoPath` is a choice that has no path on this machine. Offer a text field for the path then.
+- **A dialog that is closed without a button** can answer like one that could not open. Smudge tells the two apart by the time that passed, so a dialog program that fails slowly reads as a cancel.
+- **Several dialogs** can be open at once. Disable the button yourself if one is enough.
+
+On Windows, macOS, the web and Android `files::dialogs_supported()` is `false`, and the answer is `DialogError::Unsupported`. So the code needs no `cfg`. Android has [functions of its own](/guide/android#saving-sharing-and-opening-files), which hand over the content of a file and not its path.
+
+The example opens files and folders, saves a list and takes drops:
+
+```sh
+cargo run -p smudge --example files
+```
+
+### On Windows and macOS
+
+There an app brings a dialog library such as rfd. In a press handler, give `smudge::window::handle::with_window_handles` a closure, and pass the handles that it gets to the dialog as its parent. The function `over_window` in `crates/smudge/examples/files.rs` shows the call.
+
+Wait for the answer inside of the closure, and return the path and never the dialog. The library copies the raw pointers, and would use freed memory once the window is gone. The windows of the app stand still until the dialog closes. See [Windows](/guide/windows#window-commands-and-cursors) for when the handles are there.
+
+A dialog on a thread of its own gets no parent, because the handles are lent on the thread of the window. On macOS it holds the window up all the same, because rfd runs the panel on the main thread.
+
+### Asking the portal yourself
+
+Another request to the desktop portal of Linux, such as one for a screenshot, takes the window as the text `parent_window`. `portal_parent` returns it, on X11 and on Wayland:
 
 ```rust
 use smudge::window::handle::portal_parent;
@@ -205,14 +268,4 @@ fn parent_window() -> String {
 }
 ```
 
-An empty text means that the dialog has no parent, which the portal allows. That is the answer in a hidden window, on a compositor without the protocol `xdg-foreign`, and on other systems. Ask for the text anew before each dialog. rfd takes only handles and has no place for this text.
-
-```sh
-cargo run -p smudge --example files
-```
-
-Click **Open a file** to call the synchronous picker on the window's thread. The call pauses the window even if the dialog has no parent. On Linux, rfd passes a parent to the XDG desktop portal only if it can obtain a window identifier. The Zenity fallback does not use the parent. Picked files and files dropped into the zone go into the same list.
-
-**Open a file, window running** calls the picker on a thread of its own and sends the result back through a `channel` created in the build closure. The window keeps running when the picker does not block its event loop. On macOS, rfd runs the panel as a modal on the main thread, preventing normal interaction with the window until the panel closes.
-
-The worker route gives up the parent because the window's handles are lent on the window's thread and only until the closure returns. Without a parent, there is no parent-relative stacking, and whether the window takes input depends on the dialog's modality. See [Known limits](/reference/limits#platforms).
+An empty text means that the dialog has no parent, which the portal allows. That is the answer in a hidden window, on a compositor without the protocol `xdg-foreign`, and on other systems. Ask for the text anew before each request.
