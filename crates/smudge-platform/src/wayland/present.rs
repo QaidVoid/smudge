@@ -19,7 +19,7 @@ use super::State;
 use super::window::Shown;
 use crate::error::{BackendError, PlatformError};
 use crate::present::{
-    Attempt, CpuFrames, DamageHistory, PresentStats, PresentedFrame, missing_region,
+    Attempt, CpuFrames, DamageHistory, FrameCause, PresentStats, PresentedFrame, missing_region,
 };
 use crate::shm::{OutgoingBuffer, blank};
 
@@ -111,19 +111,20 @@ impl ShmPresenter {
 
     /// Draws the frame and hands it to the compositor, which tells when to draw
     /// the next one. A frame that changed nothing waits for the same word, and
-    /// hands over nothing, because the compositor keeps what it shows.
+    /// hands over nothing, because the compositor keeps what it shows. One that the
+    /// window counts hands over the last picture again.
     pub(crate) fn render_and_present(
         &mut self,
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
-        driven: bool,
+        cause: FrameCause,
     ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError> {
         if self.size.0 == 0 || self.size.1 == 0 {
             return Ok(Attempt::Skipped);
         }
         let shows = self.drawn && !self.behind;
         let answers = self.shown.is_unanswered();
-        if !answers && self.frames.skips(frame, over, driven || shows) {
+        if !answers && self.frames.skips(frame, over, cause.skips_unchanged(shows)) {
             self.shown.await_next_frame();
             self.shown.commit();
             return Ok(Attempt::Skipped);

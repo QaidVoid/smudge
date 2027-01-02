@@ -28,7 +28,7 @@ use smudge_gpu::wgpu::{AdapterInfo, DeviceType};
 use smudge_gpu::{GpuDevice, GpuError};
 use web_time::Instant;
 
-use super::present::{Attempt, PresentStats, present_skipped};
+use super::present::{Attempt, FrameCause, PresentStats, present_skipped};
 #[cfg(all(
     feature = "_window",
     not(any(target_os = "android", target_os = "linux"))
@@ -313,7 +313,7 @@ impl GpuPath {
     /// Returns [`Attempt::Skipped`] for a frame skipped as on the CPU path,
     /// and [`Attempt::Missed`] or [`Attempt::Covered`] when the surface had no
     /// texture to give. The window then still owes the frame, and the caller
-    /// asks again with `driven` off, so that nothing skips it.
+    /// asks again with another [`FrameCause`], so that nothing skips it.
     ///
     /// # Errors
     ///
@@ -323,21 +323,21 @@ impl GpuPath {
         &mut self,
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
-        driven: bool,
+        cause: FrameCause,
     ) -> Result<Attempt<(PresentStats, Duration)>, PlatformError> {
-        #[cfg(all(feature = "x11", not(feature = "wayland"), target_os = "linux"))]
-        let _ = driven;
         #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]
-        let driven = match &self.window {
+        let skips = match &self.window {
             #[cfg(all(feature = "wayland", target_os = "linux"))]
-            Target::Wayland(shown) => !shown.is_unanswered() && (driven || !self.behind),
+            Target::Wayland(shown) => !shown.is_unanswered() && cause.skips_unchanged(!self.behind),
             #[cfg(all(feature = "x11", target_os = "linux"))]
             Target::X11(shown) => {
                 self.behind |= shown.take_lost();
-                !self.behind
+                !self.behind && cause.skips_unchanged(true)
             }
         };
-        if present_skipped(frame.damage, driven, false)
+        #[cfg(not(all(any(feature = "wayland", feature = "x11"), target_os = "linux")))]
+        let skips = cause.skips_unchanged(false);
+        if present_skipped(frame.damage, skips, false)
             && over.is_none_or(|over| over.damage.is_empty())
         {
             #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "linux"))]

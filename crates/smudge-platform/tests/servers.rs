@@ -189,6 +189,9 @@ mod linux {
     /// The title of the client's window.
     const TITLE: &str = "A window to look for";
 
+    /// How many frames the client `counts-frames` presents.
+    const FRAME_LIMIT: u64 = 5;
+
     /// The title of the second window of a client that has two.
     const SECOND: &str = "A second window";
 
@@ -251,6 +254,14 @@ mod linux {
         (
             "the_compositor_keeps_its_x_server_out_of_the_shared_directory",
             the_compositor_keeps_its_x_server_out_of_the_shared_directory,
+        ),
+        (
+            "a_still_window_closes_after_the_frames_it_may_present",
+            a_still_window_closes_after_the_frames_it_may_present,
+        ),
+        (
+            "a_still_window_of_the_gpu_closes_after_the_frames_it_may_present",
+            a_still_window_of_the_gpu_closes_after_the_frames_it_may_present,
         ),
         (
             "a_wayland_window_opens_presents_and_closes",
@@ -316,6 +327,8 @@ mod linux {
     /// compositor.
     const AGAIN_ON_X11: &[&str] = &[
         "an_animated_window_keeps_to_its_monitor",
+        "a_still_window_closes_after_the_frames_it_may_present",
+        "a_still_window_of_the_gpu_closes_after_the_frames_it_may_present",
         "a_wayland_window_opens_presents_and_closes",
         "a_window_drops_the_zero_bytes_of_its_names",
         "a_second_wayland_window_outlives_the_first",
@@ -553,6 +566,9 @@ mod linux {
             on_frame: Some(Rc::new(|_, _| println!("presented"))),
             ..WindowOptions::default()
         };
+        if name == "counts-frames" {
+            return counts_frames(options);
+        }
         if name == "names" {
             return names(options);
         }
@@ -583,6 +599,17 @@ mod linux {
         });
         println!("{ended:?}");
         ExitCode::from(u8::from(ended.is_err()))
+    }
+
+    /// Runs an app in which nothing changes until its window presented
+    /// [`FRAME_LIMIT`] frames.
+    fn counts_frames(options: WindowOptions) -> ExitCode {
+        let options = WindowOptions {
+            frame_limit: Some(FRAME_LIMIT),
+            ..options
+        };
+        println!("{:?}", run_with(options, || label("Still"), |_| {}));
+        ExitCode::SUCCESS
     }
 
     /// Moves a box in every frame, and prints every 100 milliseconds how many
@@ -700,6 +727,31 @@ mod linux {
         let sockets =
             sockets.map_err(|error| format!("the compositor has no X server: {error}"))?;
         assert_eq!(sockets.count(), 1);
+        Ok(())
+    }
+
+    /// Checks that the client `command` closes by itself after [`FRAME_LIMIT`] frames.
+    fn closes_at_its_limit(command: Command) {
+        let client = Client::start(command);
+        let (frames, end) = client.until(|line| line != "presented");
+        assert_eq!(end.as_deref(), Some("Ok(())"));
+        assert_eq!(frames.len() as u64, FRAME_LIMIT);
+    }
+
+    fn a_still_window_closes_after_the_frames_it_may_present() -> Result<(), String> {
+        let session = Wayland::start("limit", UNION)?;
+        closes_at_its_limit(session.client(&this("counts-frames")));
+        Ok(())
+    }
+
+    fn a_still_window_of_the_gpu_closes_after_the_frames_it_may_present() -> Result<(), String> {
+        let Some(driver) = crate::gpu::software() else {
+            return Ok(());
+        };
+        let session = Wayland::start("limit-gpu", UNION)?;
+        let mut command = session.client(&this("counts-frames"));
+        crate::gpu::draws(&mut command, "gpu", &driver);
+        closes_at_its_limit(command);
         Ok(())
     }
 

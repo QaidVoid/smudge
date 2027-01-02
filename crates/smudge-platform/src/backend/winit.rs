@@ -84,7 +84,7 @@ use crate::events::EventTranslator;
 use crate::image_clipboard;
 #[cfg(target_os = "macos")]
 use crate::layer_present::LayerSurface;
-use crate::present::{CpuFrames, PresentStats, PresentedFrame, Presenter};
+use crate::present::{CpuFrames, FrameCause, PresentStats, PresentedFrame, Presenter};
 use crate::renderer::RendererChoice;
 #[cfg(all(
     feature = "wayland",
@@ -2426,10 +2426,11 @@ impl CpuPresenter {
         &mut self,
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
-        driven: bool,
+        cause: FrameCause,
     ) -> Result<Option<(PresentedFrame, Duration)>, PlatformError> {
         let (width, height) = (self.width, self.height);
-        if width == 0 || height == 0 || self.frames.skips(frame, over, driven) {
+        let skips = cause.skips_unchanged(false);
+        if width == 0 || height == 0 || self.frames.skips(frame, over, skips) {
             return Ok(None);
         }
         let (drawn, age, acquire, present_start) = match &mut self.canvas {

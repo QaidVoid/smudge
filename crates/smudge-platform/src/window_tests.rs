@@ -704,8 +704,11 @@ impl Paced {
         let output = self.app.frame();
         let presented = self
             .pacing
-            .attempt(driven, |driven| {
-                if self.frames.skips(&output, None, driven) {
+            .attempt(driven, |cause| {
+                if self
+                    .frames
+                    .skips(&output, None, cause.skips_unchanged(false))
+                {
                     return Ok(Attempt::Skipped);
                 }
                 self.attempts += 1;

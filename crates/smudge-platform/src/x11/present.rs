@@ -18,7 +18,7 @@ use super::look::Look;
 use super::pace::PATIENCE;
 use super::window::Shown;
 use crate::error::{BackendError, PlatformError};
-use crate::present::{Attempt, CpuFrames, PresentStats, PresentedFrame};
+use crate::present::{Attempt, CpuFrames, FrameCause, PresentStats, PresentedFrame};
 use crate::shm::{OutgoingBuffer, blank};
 
 /// The bytes of a request that carries pixels, without the pixels.
@@ -300,7 +300,7 @@ impl X11Presenter {
         &mut self,
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
-        driven: bool,
+        cause: FrameCause,
     ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError> {
         let shown = &self.shown;
         let mut picture = shown.picture.borrow_mut();
@@ -311,7 +311,7 @@ impl X11Presenter {
             return Ok(Attempt::Skipped);
         };
         let shows = picture.drawn && !self.behind;
-        if self.frames.skips(frame, over, driven || shows) {
+        if self.frames.skips(frame, over, cause.skips_unchanged(shows)) {
             shown.await_next_frame();
             shown.answer_resize();
             return Ok(Attempt::Skipped);

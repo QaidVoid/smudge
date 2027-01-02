@@ -50,7 +50,7 @@ use crate::backend::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, Waker};
 ))]
 use crate::desktop_theme::{Locations, watch::DesktopTheme};
 use crate::error::PlatformError;
-use crate::present::{Attempt, PresentStats, PresentedFrame};
+use crate::present::{Attempt, FrameCause, PresentStats, PresentedFrame};
 use crate::renderer::RendererChoice;
 #[cfg(all(feature = "wayland", target_os = "linux"))]
 use crate::wayland::lock::{self, LockState};
@@ -358,18 +358,25 @@ impl Pacing {
     /// Runs `present` when the window has pixels and is not covered, and
     /// counts the frame it presented.
     ///
-    /// `present` takes whether the app draws frames on its own, so that a
-    /// frame that changed nothing is skipped. That is `driven`, except while
-    /// the window owes a frame, which no later empty one may skip.
+    /// `present` takes why the frame comes. In a `driven` window the app draws
+    /// frames on its own, so that one that changed nothing is skipped, except
+    /// while the window owes a frame, which no later empty one may skip.
     pub(crate) fn attempt<T>(
         &mut self,
         driven: bool,
-        present: impl FnOnce(bool) -> Result<Attempt<T>, PlatformError>,
+        present: impl FnOnce(FrameCause) -> Result<Attempt<T>, PlatformError>,
     ) -> Result<Option<T>, PlatformError> {
         if !self.drawable || self.covered {
             return Ok(None);
         }
-        match present(driven && !self.owed)? {
+        let cause = if driven && !self.owed {
+            FrameCause::Driven
+        } else if self.frame_limit.is_some() {
+            FrameCause::Counted
+        } else {
+            FrameCause::Asked
+        };
+        match present(cause)? {
             Attempt::Presented(frame) => {
                 self.frames_presented += 1;
                 self.owed = false;

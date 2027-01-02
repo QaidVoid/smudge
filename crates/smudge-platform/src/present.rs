@@ -982,6 +982,32 @@ pub(crate) enum Attempt<T> {
     Covered,
 }
 
+/// Why a window draws a frame, which decides what becomes of one that changed nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameCause {
+    /// The app draws frames on its own, so an unchanged one is skipped.
+    Driven,
+    /// Something changed, or the window system wants the window drawn again. An
+    /// unchanged frame is skipped only by a presenter that knows that the window still
+    /// shows the last one.
+    Asked,
+    /// The window closes after a number of frames, so an unchanged one presents the
+    /// last picture again and counts.
+    Counted,
+}
+
+impl FrameCause {
+    /// Returns whether a frame that changed nothing is skipped, where the presenter
+    /// knows that the window `shows` the last one.
+    pub(crate) fn skips_unchanged(self, shows: bool) -> bool {
+        match self {
+            FrameCause::Driven => true,
+            FrameCause::Asked => shows,
+            FrameCause::Counted => false,
+        }
+    }
+}
+
 /// Whether the frame the last redraw rendered must skip its present.
 ///
 /// A frame with no damage while the app draws frames on its own, through a
@@ -1149,7 +1175,8 @@ impl Presenter {
     /// presented frame.
     ///
     /// A frame that changed nothing while the app draws frames on its own is
-    /// skipped, and so is any frame of a surface without pixels. The GPU
+    /// skipped, and so is any frame of a surface without pixels. [`FrameCause`]
+    /// tells what becomes of other frames that changed nothing. The GPU
     /// renderer misses a frame when its surface has no texture to give, and
     /// the presenter of another crate when it says so.
     ///
@@ -1163,7 +1190,7 @@ impl Presenter {
         &mut self,
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
-        driven: bool,
+        cause: FrameCause,
     ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError> {
         match *self {
             #[cfg(all(
@@ -1171,7 +1198,7 @@ impl Presenter {
                 not(any(target_os = "android", target_os = "linux"))
             ))]
             Presenter::Cpu(ref mut cpu) => Ok(cpu
-                .render_and_present(frame, over, driven)?
+                .render_and_present(frame, over, cause)?
                 .map_or(Attempt::Skipped, Attempt::Presented)),
             #[cfg(not(target_arch = "wasm32"))]
             Presenter::External(ref mut external) => Ok(external.present(frame, over)),
@@ -1181,14 +1208,14 @@ impl Presenter {
             ))]
             Presenter::Embedded(_) => Ok(Attempt::Skipped),
             #[cfg(all(feature = "wayland", target_os = "linux"))]
-            Presenter::Shm(ref mut shm) => shm.render_and_present(frame, over, driven),
+            Presenter::Shm(ref mut shm) => shm.render_and_present(frame, over, cause),
             #[cfg(all(feature = "x11", target_os = "linux"))]
-            Presenter::X11(ref mut shm) => shm.render_and_present(frame, over, driven),
+            Presenter::X11(ref mut shm) => shm.render_and_present(frame, over, cause),
             #[cfg(all(test, feature = "_window", not(target_arch = "wasm32")))]
-            Presenter::Fake(ref mut fake) => Ok(fake.render_and_present(frame, over, driven)),
+            Presenter::Fake(ref mut fake) => Ok(fake.render_and_present(frame, over, cause)),
             #[cfg(feature = "gpu")]
             Presenter::Gpu(ref mut gpu) => {
-                Ok(match gpu.render_and_present(frame, over, driven)? {
+                Ok(match gpu.render_and_present(frame, over, cause)? {
                     Attempt::Presented((stats, overlay)) => Attempt::Presented((
                         PresentedFrame {
                             stats,

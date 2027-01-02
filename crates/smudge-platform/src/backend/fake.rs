@@ -27,7 +27,7 @@ use super::{Backend, BackendEvent, PlatformEvent, SurfaceInfo, SurfaceRequest, W
 use crate::driver::{Driver, Setup};
 use crate::error::{BackendError, PlatformError};
 use crate::handle::NativeWindow;
-use crate::present::{Attempt, CpuFrames, PresentStats, PresentedFrame, Presenter};
+use crate::present::{Attempt, CpuFrames, FrameCause, PresentStats, PresentedFrame, Presenter};
 use crate::renderer::RendererChoice;
 use crate::window::WindowOptions;
 
@@ -321,10 +321,10 @@ impl FakePresenter {
         &mut self,
         frame: &FrameOutput<'_>,
         over: Option<&FrameOutput<'_>>,
-        driven: bool,
+        cause: FrameCause,
     ) -> Attempt<(PresentedFrame, Duration)> {
         assert!(self.screen.open.get(), "a frame needs a surface");
-        if self.frames.skips(frame, over, driven) {
+        if self.frames.skips(frame, over, cause.skips_unchanged(false)) {
             return Attempt::Skipped;
         }
         let drawn = self.frames.draw(frame, over, self.age, &mut self.buffer);

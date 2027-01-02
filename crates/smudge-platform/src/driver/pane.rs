@@ -46,7 +46,9 @@ use super::{HoldDecision, hold_decision};
 use crate::a11y_delivery::{A11yDelivery, A11yWork, ReaderEvent};
 use crate::backend::{Backend, BackendEvent, SurfaceInfo, SurfaceRequest};
 use crate::error::PlatformError;
-use crate::present::{Attempt, PresentStats, PresentStatsHandle, PresentedFrame, Presenter};
+use crate::present::{
+    Attempt, FrameCause, PresentStats, PresentStatsHandle, PresentedFrame, Presenter,
+};
 use crate::renderer::RendererChoice;
 use crate::window::{EventHook, FrameHook, WindowOptions};
 
@@ -620,8 +622,8 @@ impl Pane {
         app: &mut App,
         refreshed: Option<Instant>,
     ) -> Result<Option<Drawn>, PlatformError> {
-        self.redraw_with(app, refreshed, |presenter, frame, over, driven| {
-            presenter.render_and_present(frame, over, driven)
+        self.redraw_with(app, refreshed, |presenter, frame, over, cause| {
+            presenter.render_and_present(frame, over, cause)
         })
     }
 
@@ -635,7 +637,7 @@ impl Pane {
             &mut Presenter,
             &FrameOutput<'_>,
             Option<&FrameOutput<'_>>,
-            bool,
+            FrameCause,
         ) -> Result<Attempt<(PresentedFrame, Duration)>, PlatformError>,
     ) -> Result<Option<Drawn>, PlatformError> {
         if self.rendered
@@ -726,8 +728,8 @@ impl Pane {
         } else {
             output
         };
-        let presented = self.pacing.attempt(driven, |driven| {
-            present(presenter, &output, over.as_ref(), driven)
+        let presented = self.pacing.attempt(driven, |cause| {
+            present(presenter, &output, over.as_ref(), cause)
         })?;
         #[cfg(not(target_arch = "wasm32"))]
         if presenter.lost_surface() {
