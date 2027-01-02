@@ -137,11 +137,12 @@ pub(crate) fn computed(text: &ComputedText) -> String {
         }
         write!(
             out,
-            "\nfont-size: {}px\nfont-weight: {}\nfont-style: {}\nline-height: {}\ntext-align: {}",
+            "\nfont-size: {}px\nfont-weight: {}\nfont-style: {}\nline-height: {}\nletter-spacing: {}px\ntext-align: {}",
             text.size,
             text.weight,
             if text.italic { "italic" } else { "normal" },
             text.line_height,
+            text.letter_spacing,
             match text.align {
                 TextAlign::Start => "start",
                 TextAlign::Center => "center",

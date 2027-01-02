@@ -5,10 +5,10 @@
 //! depends on the fonts installed on the machine running the tests.
 
 use smudge_core::element::show;
-use smudge_core::geometry::{Color, Rect, Size};
+use smudge_core::geometry::{Color, Point, Rect, Size};
 use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*, signal_local};
-use smudge_core::style::{Align, px};
+use smudge_core::style::{Align, Length, px};
 use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
@@ -586,4 +586,101 @@ fn a_strikethrough_set_in_code_wins_over_the_sheet_and_ends_before_the_ellipsis(
     done.set(false);
     harness.frame();
     assert_eq!(lines(&mut harness), []);
+}
+
+#[test]
+fn letter_spacing_widens_text_by_its_letters_and_descendants_inherit_it_in_pixels() {
+    TextSystem::bundled_only().install();
+    let widths = |css: &str, code: Option<Length>| {
+        let mut harness = Harness::new(400.0, 200.0, 1.0, move || {
+            let outer = panel().column().align_items(Align::Start).class("outer");
+            let outer = match code {
+                Some(space) => outer.letter_spacing(space),
+                None => outer,
+            };
+            outer
+                .child(label("office").font_size(20.0))
+                .child(label("office").font_size(20.0).class("tight"))
+        });
+        let sheet = Stylesheet::parse("letters.css", css);
+        assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+        harness.app().add_stylesheet(sheet);
+        harness.frame();
+        harness.assert_matches_full_repaint();
+        let rects = node_rects(&mut harness);
+        [rects[1].width(), rects[2].width()]
+    };
+    let plain = widths("", None);
+    let near = |found: [f32; 2], added: [f32; 2]| {
+        for side in 0..2 {
+            let apart = found[side] - plain[side] - added[side];
+            assert!(apart.abs() < 1.5, "{found:?} from {plain:?} by {added:?}");
+        }
+    };
+    near(
+        widths(".outer { letter-spacing: 3px; }", None),
+        [18.0, 18.0],
+    );
+    near(
+        widths(".outer { font-size: 10px; letter-spacing: 0.3em; }", None),
+        [18.0, 18.0],
+    );
+    near(
+        widths(
+            ".outer { letter-spacing: 3px; } .tight { letter-spacing: -1px; }",
+            None,
+        ),
+        [18.0, -6.0],
+    );
+    near(
+        widths(
+            ".outer { letter-spacing: 3px; } .tight { letter-spacing: normal; }",
+            None,
+        ),
+        [18.0, 0.0],
+    );
+    near(widths("", Some(Length::Px(2.0))), [12.0, 12.0]);
+}
+
+#[test]
+fn a_new_letter_spacing_lays_the_text_out_again() {
+    TextSystem::bundled_only().install();
+    let space = RwSignal::new(Length::Px(0.0));
+    let read = space.clone();
+    let mut harness = Harness::new(200.0, 60.0, 1.0, move || {
+        let read = read.clone();
+        label("Hello").letter_spacing(move || read.get())
+    });
+    harness.frame();
+    let before = harness.ink_bounds().expect("the letters");
+    space.set(Length::Px(6.0));
+    assert!(harness.frame().layout_ran);
+    let after = harness.ink_bounds().expect("the letters");
+    assert!(
+        (after.x1 - before.x1 - 24.0).abs() < 2.0,
+        "{before:?} {after:?}"
+    );
+    harness.assert_matches_full_repaint();
+}
+
+#[test]
+fn a_hover_that_spaces_the_letters_out_moves_them_and_goes_back() {
+    TextSystem::bundled_only().install();
+    let mut harness = Harness::new(200.0, 60.0, 1.0, || {
+        panel()
+            .width(px(200.0))
+            .height(px(60.0))
+            .hover(|style| style.letter_spacing(Length::Px(6.0)))
+            .child(label("Hello"))
+    });
+    harness.frame();
+    let right = |harness: &mut Harness| harness.ink_bounds().expect("the letters").x1;
+    let before = right(&mut harness);
+    harness.move_to(Point { x: 100.0, y: 40.0 });
+    harness.frame();
+    assert!((right(&mut harness) - before - 24.0).abs() < 2.0);
+    harness.assert_matches_full_repaint();
+    harness.move_to(Point { x: 300.0, y: 40.0 });
+    harness.frame();
+    assert_eq!(right(&mut harness), before);
 }

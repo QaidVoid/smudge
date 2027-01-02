@@ -516,6 +516,7 @@ pub(crate) enum StyleField {
     FontWeight,
     Italic,
     LineHeight,
+    LetterSpacing,
     TextAlign,
     CornerRadius,
     /// The lines under and through the text, which one property sets.
@@ -624,6 +625,9 @@ impl PropSet {
         copy!(FontWeight, text.weight);
         copy!(Italic, text.italic);
         copy!(LineHeight, text.line_height);
+        if self.contains(StyleField::LetterSpacing) {
+            style.set_letter_spacing(source.letter_spacing());
+        }
         copy!(TextAlign, text.align);
         copy!(CornerRadius, paint.corner_radius);
         copy!(TextLines, paint.underline);
@@ -1408,6 +1412,7 @@ pub(crate) struct Rare {
     pub(crate) fade_transform: Option<Transform>,
     pub(crate) cursor: Option<crate::window::Cursor>,
     pub(crate) inner_shadows: Option<Rc<[Shadow]>>,
+    pub(crate) letter_spacing: Option<Length>,
     /// The springs of the single properties, while they differ.
     pub(crate) springs: Option<Rc<Springs>>,
     /// The colors of single sides of the border.
@@ -1555,6 +1560,18 @@ impl Style {
         };
     }
 
+    /// Returns the space after each letter: logical pixels, or [`Length::Em`]
+    /// for a share of this node's font size. Other lengths add none.
+    pub(crate) fn letter_spacing(&self) -> Option<Length> {
+        self.paint.rare.as_ref()?.letter_spacing
+    }
+
+    pub(crate) fn set_letter_spacing(&mut self, space: Option<Length>) {
+        if space != self.letter_spacing() {
+            Rc::make_mut(self.paint.rare.get_or_insert_default()).letter_spacing = space;
+        }
+    }
+
     pub(crate) fn computed_size(&self, parent: f32) -> f32 {
         let Some(size) = self.text.size else {
             return parent;
@@ -1573,6 +1590,7 @@ impl Style {
         font: FontSize,
         theme: &Theme,
     ) -> ComputedText {
+        let size = font.scaled(self);
         ComputedText {
             color: self
                 .text
@@ -1585,7 +1603,7 @@ impl Style {
                 .or(parent.family.as_ref())
                 .filter(|families| !families.is_empty())
                 .cloned(),
-            size: font.scaled(self),
+            size,
             weight: self.text.weight.unwrap_or(parent.weight),
             italic: self.text.italic.unwrap_or(parent.italic),
             line_height: bounded_or(
@@ -1593,6 +1611,12 @@ impl Style {
                 parent.line_height,
             )
             .max(0.0),
+            letter_spacing: match self.letter_spacing() {
+                None => parent.letter_spacing,
+                Some(Length::Px(space)) => bounded_or(space, 0.0),
+                Some(Length::Em(share)) => bounded_or(share * size, 0.0),
+                Some(_) => 0.0,
+            },
             align: self.text.align.unwrap_or(parent.align),
         }
     }
@@ -1643,6 +1667,9 @@ pub struct ComputedText {
     pub italic: bool,
     /// The line height as a multiple of the font size.
     pub line_height: f32,
+    /// The space added after each letter, in logical pixels. A negative one
+    /// draws the letters closer together.
+    pub letter_spacing: f32,
     /// Where lines sit in a box wider than they are.
     pub align: TextAlign,
 }
@@ -1656,6 +1683,7 @@ impl ComputedText {
             weight: 400,
             italic: false,
             line_height: 1.3,
+            letter_spacing: 0.0,
             align: TextAlign::Start,
         }
     }
@@ -1666,6 +1694,7 @@ impl ComputedText {
             && self.weight == other.weight
             && self.italic == other.italic
             && self.line_height == other.line_height
+            && self.letter_spacing == other.letter_spacing
             && self.family == other.family
     }
 }

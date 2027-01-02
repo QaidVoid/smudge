@@ -896,6 +896,7 @@ pub(crate) enum Prop {
     FontWeight,
     Italic,
     LineHeight,
+    LetterSpacing,
     TextAlign,
     Radius,
     Underline,
@@ -956,6 +957,7 @@ impl Prop {
             Self::FontWeight => StyleField::FontWeight,
             Self::Italic => StyleField::Italic,
             Self::LineHeight => StyleField::LineHeight,
+            Self::LetterSpacing => StyleField::LetterSpacing,
             Self::TextAlign => StyleField::TextAlign,
             Self::Underline | Self::Strikethrough => StyleField::TextLines,
             Self::Opacity => StyleField::Opacity,
@@ -2980,6 +2982,22 @@ impl<W: Widget> Element<W> {
     pub fn line_height(self, height: impl Into<Value<f32>>) -> Self {
         self.text_value(Prop::LineHeight, height, |style, height| {
             style.text.line_height = Some(height)
+        })
+    }
+
+    /// Sets the inherited space added after each letter, in logical pixels or
+    /// as a share of this node's font size. A negative one draws the letters
+    /// closer together.
+    ///
+    /// ```
+    /// use smudge_core::style::Length;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let heading = panel().letter_spacing(Length::Em(0.08));
+    /// ```
+    pub fn letter_spacing(self, space: impl Into<Value<Length>>) -> Self {
+        self.text_value(Prop::LetterSpacing, space, |style, space| {
+            style.set_letter_spacing(Some(space))
         })
     }
 

@@ -143,6 +143,7 @@ properties! {
     FontWeight => ("font-weight", true, true),
     FontStyle => ("font-style", true, true),
     LineHeight => ("line-height", true, true),
+    LetterSpacing => ("letter-spacing", true, true),
     TextAlign => ("text-align", true, true),
     Transition => ("transition", true, false),
     AnimationDuration => ("animation-duration", true, false),
@@ -1132,6 +1133,8 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
             ]);
         }
         FontSize => V::Length(length(input, false, false, false)?),
+        LetterSpacing if input.eq_ignore_ascii_case("normal") => V::Length(CssLength::Px(0.0)),
+        LetterSpacing => V::Length(length(input, false, false, true)?),
         MaxWidth | MaxHeight if input.eq_ignore_ascii_case("none") => V::Length(CssLength::Auto),
         Width | Height | MinWidth | MinHeight | MaxWidth | MaxHeight | FlexBasis => {
             V::Length(length(input, true, true, false)?)

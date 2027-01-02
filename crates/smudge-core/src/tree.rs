@@ -3205,9 +3205,10 @@ impl WidgetTree {
             return;
         };
         let old = node.base.text.clone();
-        let was_relative = node.base.font_size_in_em;
+        let rest = |style: &Style| (style.font_size_in_em, style.letter_spacing());
+        let was = rest(&node.base);
         apply(&mut node.base);
-        if old != node.base.text || was_relative != node.base.font_size_in_em {
+        if old != node.base.text || was != rest(&node.base) {
             self.re_resolve(id);
         }
     }

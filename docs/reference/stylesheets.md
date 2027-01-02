@@ -261,6 +261,7 @@ Default, desktop and app sheets can set these properties.
 | `font-weight` | Whole number 100 through 900, `normal` (400), `bold` (700) | Yes |
 | `font-style` | `normal`, `italic` | Yes |
 | `line-height` | Nonnegative number multiplying the font size | Yes |
+| `letter-spacing` | `normal` or a length after each letter, which can be negative. `em` counts in the font size of the element, and descendants inherit the space in pixels | Yes |
 | `text-align` | `start`, `center`, `end`, which follow the writing direction. The default stylesheets set `start` on controls: text fields, buttons, tabs, menus, dropdowns, tables, trees, toasts, code views and diff views among them. A text area ignores other values | Yes |
 | `cursor` | `auto`, `default`, `pointer`, `text`, `none`, `col-resize`, `row-resize`, or the edge or corner that a drag resizes, from `n-resize` to `nw-resize`. `auto` leaves it to what is around the element. An element whose code sets a cursor, such as a link, keeps that one | No |
 | `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers, for everything that moves or for one property that it names. [Several of them stand between commas](#transitions) | No |

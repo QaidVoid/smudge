@@ -324,6 +324,7 @@ impl TextLayout {
         builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
             style.line_height,
         )));
+        builder.push_default(StyleProperty::LetterSpacing(style.letter_spacing));
         for (range, width) in spacing {
             builder.push(StyleProperty::WordSpacing(*width), range.clone());
         }
@@ -1643,6 +1644,7 @@ impl RichLayout {
                 builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
                     base.line_height,
                 )));
+                builder.push_default(StyleProperty::LetterSpacing(base.letter_spacing));
                 let mut objects = offsets.iter();
                 for (index, (range, font)) in spans.iter().enumerate() {
                     let range = if font.inline_box.is_some() {

@@ -20,7 +20,7 @@ use std::rc::Rc;
 use crate::animation::TextPaint;
 use crate::geometry::Color;
 use crate::style::{
-    ComputedPart, ComputedText, FontSize, GradientSlot, Part, PropSet, Style, StyleField,
+    ComputedPart, ComputedText, FontSize, GradientSlot, Length, Part, PropSet, Style, StyleField,
     TextProps, WritingDirection,
 };
 use crate::text::TextScale;
@@ -594,6 +594,9 @@ impl Cascade {
         let gradient = gradient.map(|gradient| gradient.in_theme(&result.theme));
         style.paint.set_gradient(GradientSlot::Background, gradient);
         style.layout.compute_lengths(&text);
+        if text.letter_spacing != 0.0 || style.letter_spacing().is_some() {
+            style.set_letter_spacing(Some(Length::Px(text.letter_spacing)));
+        }
         style.text = TextProps {
             color: Some(text.color.into()),
             family: text.family,

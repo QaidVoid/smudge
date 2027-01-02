@@ -440,6 +440,16 @@ impl Priority {
             text.line_height.unwrap_or_default().to_string()
         );
         field!(
+            LetterSpacing,
+            LetterSpacing,
+            match style.letter_spacing() {
+                None => "inherit".to_owned(),
+                Some(Length::Em(share)) => format!("{share}em"),
+                Some(Length::Px(space)) => format!("{space}px"),
+                Some(_) => "normal".to_owned(),
+            }
+        );
+        field!(
             TextAlign,
             TextAlign,
             match text.align.unwrap_or_default() {

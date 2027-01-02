@@ -278,6 +278,12 @@ pub(super) fn apply(
             CssValue::Inherit => style.text.line_height = None,
             _ => {}
         },
+        LetterSpacing => match value {
+            CssValue::Length(value) => style.set_letter_spacing(length(*value)),
+            CssValue::Initial => style.set_letter_spacing(Some(Length::Px(0.0))),
+            CssValue::Inherit => style.set_letter_spacing(None),
+            _ => {}
+        },
         TextAlign => match value {
             CssValue::TextAlign(align) => style.text.align = Some(*align),
             CssValue::Initial => style.text.align = Some(crate::style::TextAlign::Start),

@@ -567,6 +567,7 @@ impl WidgetTree {
                         || before.weight != after.weight
                         || before.italic != after.italic
                         || before.line_height != after.line_height
+                        || current.style.letter_spacing() != other.style.letter_spacing()
                     {
                         return true;
                     }

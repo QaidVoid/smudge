@@ -979,7 +979,7 @@ const _: () = {
         0
     };
     assert!(
-        size_of::<super::Node>() <= 2264 + devtools,
+        size_of::<super::Node>() <= 2272 + devtools,
         "a node of the tree has grown"
     );
 };

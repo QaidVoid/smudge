@@ -22,7 +22,7 @@ const _: () = {
         "the text part of a style has grown"
     );
     assert!(
-        size_of::<super::ComputedText>() <= 32,
+        size_of::<super::ComputedText>() <= 40,
         "the resolved text of a node has grown"
     );
 };

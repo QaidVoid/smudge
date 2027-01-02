@@ -524,6 +524,13 @@ impl PatchBuilder {
         })
     }
 
+    /// Sets the inherited space added after each letter.
+    pub fn letter_spacing(self, space: Length) -> Self {
+        self.push(StyleField::LetterSpacing, move |style| {
+            style.set_letter_spacing(Some(space))
+        })
+    }
+
     /// Sets where the lines of the text sit in a box wider than they are.
     pub fn text_align(self, align: TextAlign) -> Self {
         self.push(StyleField::TextAlign, move |style| {

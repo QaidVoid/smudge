@@ -23,6 +23,9 @@ pub struct TextStyle {
     pub italic: bool,
     /// The line height as a multiple of the font size.
     pub line_height: f32,
+    /// The space added after each letter in logical pixels, which can be
+    /// negative.
+    pub letter_spacing: f32,
     /// The color the glyphs paint with, which may name a theme token and
     /// resolves when the widget paints.
     pub color: ColorValue,
@@ -99,12 +102,14 @@ impl TextStyle {
             weight,
             italic,
             line_height,
+            letter_spacing,
             color: _,
         } = self;
         *size == other.size
             && *weight == other.weight
             && *italic == other.italic
             && *line_height == other.line_height
+            && *letter_spacing == other.letter_spacing
             && *family == other.family
     }
 
@@ -129,6 +134,7 @@ impl TextStyle {
             && self.weight == weight
             && self.italic == text.italic
             && self.line_height == text.line_height
+            && self.letter_spacing == text.letter_spacing
         {
             return false;
         }
@@ -139,6 +145,7 @@ impl TextStyle {
         self.weight = weight;
         self.italic = text.italic;
         self.line_height = text.line_height;
+        self.letter_spacing = text.letter_spacing;
         true
     }
 }
@@ -171,6 +178,7 @@ impl Default for TextStyle {
             weight: FontWeight::NORMAL,
             italic: false,
             line_height: 1.3,
+            letter_spacing: 0.0,
             color: ColorValue::Token(ColorToken::TEXT),
         }
     }
