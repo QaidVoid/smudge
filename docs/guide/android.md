@@ -1181,7 +1181,7 @@ Android can end the app while the screen of the system is open, or while the fil
 
 When the app ends in the middle, its next start finishes the save or deletes the copy, as described above. Android can also empty the cache when the phone runs out of space, and the person can do so in the settings. That ends what you have shared, but no save.
 
-On other systems `files::supported()` is `false` and each request fails with `FileError::Unsupported`. A desktop app gets paths from `files::FileDialog` or from a dialog library, as in [Opening a file picker](/guide/drag-and-drop#opening-a-file-picker). Android answers `DialogError::Unsupported` to the dialogs of `FileDialog`.
+On other systems `files::supported()` is `false` and each request fails with `FileError::Unsupported`. A desktop app gets paths from `files::FileDialog`, as in [Opening a file picker](/guide/drag-and-drop#opening-a-file-picker). Android answers `DialogError::Unsupported` to the dialogs of `FileDialog`.
 
 ## The debug key
 

@@ -5,6 +5,7 @@
 //   drag <x> <y> <to x> <to y>  moves the mouse with that button down
 //   type <letters>      types letters
 //   escape              presses the Escape key
+//   enter               presses the Return key
 //   shortcut <letter>   presses a letter with Command
 //   read-clipboard      prints the text on the clipboard
 //   write-clipboard <text>
@@ -150,6 +151,10 @@ case "escape":
     let escape: CGKeyCode = 53
     key(escape, down: true, command: false)
     key(escape, down: false, command: false)
+case "enter":
+    let enter: CGKeyCode = 36
+    key(enter, down: true, command: false)
+    key(enter, down: false, command: false)
 case "shortcut":
     let command: CGKeyCode = 55
     key(command, down: true, command: true)

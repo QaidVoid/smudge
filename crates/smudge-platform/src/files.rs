@@ -2,10 +2,8 @@
 //! Android.
 //!
 //! [`FileDialog`] is for a desktop. It gives the app the path of a file or of a
-//! folder, which the app then reads or writes itself. So far only Linux and the
-//! BSDs have it, and [`dialogs_supported`] is false elsewhere. On Windows and macOS
-//! an app brings a dialog library and gives it the window as its parent, which
-//! `smudge_platform::handle` is for.
+//! folder, which the app then reads or writes itself. On the web and on Android
+//! [`dialogs_supported`] is false.
 //!
 //! [`save`], [`share`], [`share_text`] and [`open`] are for Android. They hand
 //! over the content of a file and never a path. Elsewhere [`supported`] is false

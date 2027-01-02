@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use smudge_core::channel::channel;
 use smudge_core::reactive::{Owner, RenderEffect};
-use smudge_core::window;
+use smudge_core::window::{self, WindowHandle};
 
 use super::plain_name;
 
@@ -24,25 +24,31 @@ use super::plain_name;
 ))]
 #[path = "portal.rs"]
 mod system;
-#[cfg(not(all(
-    feature = "_window",
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
+#[cfg(all(feature = "_window", any(target_os = "windows", target_os = "macos")))]
+#[path = "native.rs"]
+mod system;
+#[cfg(not(any(
+    all(feature = "_window", any(target_os = "windows", target_os = "macos")),
+    all(
+        feature = "_window",
+        unix,
+        not(any(
+            target_os = "redox",
+            target_family = "wasm",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        ))
+    )
 )))]
 #[path = "none.rs"]
 mod system;
 
 /// Whether this system shows the dialogs of [`FileDialog`].
 ///
-/// It is true for an app with windows on a desktop of Linux and the BSDs, also for a
-/// desktop that lacks the service for it, which only a request finds out. Elsewhere each
-/// request fails with [`DialogError::Unsupported`]. [`supported`](super::supported) is
+/// It is true for an app with windows on a desktop, also for one of Linux and the BSDs
+/// that lacks the service for it, which only a request finds out. Elsewhere each request
+/// fails with [`DialogError::Unsupported`]. [`supported`](super::supported) is
 /// about the other functions of this module.
 pub fn dialogs_supported() -> bool {
     system::SUPPORTED
@@ -64,6 +70,9 @@ pub fn dialogs_supported() -> bool {
 /// - When the window that asked closes, the dialog closes too and `done` gets
 ///   [`DialogResult::Cancelled`].
 /// - While no app runs, it gets [`DialogError::Unavailable`] at once.
+///
+/// Linux and the BSDs tell why a dialog did not open. Windows and macOS do not, and the
+/// answer is [`DialogResult::Cancelled`] then.
 ///
 /// # Examples
 ///
@@ -150,6 +159,10 @@ impl FileDialog {
     /// upper and lower case alike. A dot in front makes no difference. An empty list shows every file. Without any entry the dialog
     /// shows every file too.
     ///
+    /// macOS has no such list. Its dialog lets the person choose whatever one of the
+    /// entries shows. On Windows a saved file whose name has no extension gets the first
+    /// one of the first entry that has any.
+    ///
     /// Check the file all the same, because the person can pick another one in many
     /// dialogs.
     pub fn filter(mut self, name: impl Into<String>, extensions: &[&str]) -> FileDialog {
@@ -206,6 +219,7 @@ impl FileDialog {
                 }
             })
         });
+        let surface = window.as_ref().map(WindowHandle::id);
         if let Some(window) = window {
             let answer = answer.clone();
             let mut was_there = false;
@@ -219,7 +233,7 @@ impl FileDialog {
                 })
             });
         }
-        system::open(id, kind, self, answer);
+        request.with(|| system::open(id, kind, self, surface, answer));
     }
 }
 

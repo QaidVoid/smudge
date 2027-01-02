@@ -189,7 +189,7 @@ Drag a row over the top or bottom half of another row to move it before or after
 
 ## Opening a file picker
 
-`smudge::files::FileDialog` opens the dialog of the desktop on Linux and the BSDs, over the window that asks. It needs no library and no other crate, so a static program has it too. The app gets paths, and its windows go on while the dialog is open:
+`smudge::files::FileDialog` opens the dialog of the desktop over the window that asks, on Linux, the BSDs, Windows and macOS. On Linux it needs no library, so a static program has it too. The app gets paths, and its windows go on while the dialog is open:
 
 ```rust
 use std::path::PathBuf;
@@ -236,11 +236,12 @@ fn save(text: String, problem: RwSignal<String>) {
 - **The start of the dialog.** `start_in` names the folder that it shows first, and `file_name` proposes a name to save under. The name is kept free of path separators and control characters.
 - **Types of files.** Each `filter` is an entry in the list of the dialog, and the first one is set at the start. The extensions are without the dot, and match in upper and lower case alike. An empty list shows every file. Check the file all the same, because many dialogs let the person pick another one.
 - **The answer belongs to the app.** It comes once, and also when the view that asked is gone, as a menu is after the click. So write it into signals that live as long as the app, such as those that `main` creates. When the window that asked closes, its dialog closes too and the answer is `DialogResult::Cancelled`. A popup does not count as that window.
-- **When there is no dialog.** `DialogResult::Failed` has the reason. `DialogError::Unavailable` is a desktop without a session bus, without the desktop portal or without a dialog program for it. `DialogError::Ended` is a portal that went away while its dialog was open. `DialogError::NoPath` is a choice that has no path on this machine. Offer a text field for the path then.
-- **A dialog that is closed without a button** can answer like one that could not open. Smudge tells the two apart by the time that passed, so a dialog program that fails slowly reads as a cancel.
+- **The list of types differs.** macOS has none, and lets the person choose whatever one of the entries shows. On Windows a saved file whose name has no extension gets the first one of the first entry that has any.
+- **When there is no dialog.** `DialogResult::Failed` has the reason. `DialogError::Unavailable` is a Linux desktop without a session bus, without the desktop portal or without a dialog program for it. `DialogError::Ended` is a portal that went away while its dialog was open. `DialogError::NoPath` is a choice that has no path on this machine. Offer a text field for the path then.
+- **A dialog that is closed without a button** can answer like one that could not open. Smudge tells the two apart by the time that passed, so a dialog program that fails slowly reads as a cancel. Windows and macOS do not say that a dialog failed, which reads as a cancel too.
 - **Several dialogs** can be open at once. Disable the button yourself if one is enough.
 
-On Windows, macOS, the web and Android `files::dialogs_supported()` is `false`, and the answer is `DialogError::Unsupported`. So the code needs no `cfg`. Android has [functions of its own](/guide/android#saving-sharing-and-opening-files), which hand over the content of a file and not its path.
+On the web and Android `files::dialogs_supported()` is `false`, and the answer is `DialogError::Unsupported`. So the code needs no `cfg`. Android has [functions of its own](/guide/android#saving-sharing-and-opening-files), which hand over the content of a file and not its path.
 
 The example opens files and folders, saves a list and takes drops:
 
@@ -248,13 +249,11 @@ The example opens files and folders, saves a list and takes drops:
 cargo run -p smudge --example files
 ```
 
-### On Windows and macOS
+### Dialogs of another library
 
-There an app brings a dialog library such as rfd. In a press handler, give `smudge::window::handle::with_window_handles` a closure, and pass the handles that it gets to the dialog as its parent. The function `over_window` in `crates/smudge/examples/files.rs` shows the call.
+For any other native dialog, give `smudge::window::handle::with_window_handles` a closure in a press handler, and pass the handles that it gets to the dialog as its parent.
 
-Wait for the answer inside of the closure, and return the path and never the dialog. The library copies the raw pointers, and would use freed memory once the window is gone. The windows of the app stand still until the dialog closes. See [Windows](/guide/windows#window-commands-and-cursors) for when the handles are there.
-
-A dialog on a thread of its own gets no parent, because the handles are lent on the thread of the window. On macOS it holds the window up all the same, because rfd runs the panel on the main thread.
+Wait for the answer inside of the closure, and return the answer and never the dialog. The library copies the raw pointers, and would use freed memory once the window is gone. The windows of the app stand still until the dialog closes. See [Windows](/guide/windows#window-commands-and-cursors) for when the handles are there. A dialog on a thread of its own gets no parent, because the handles are lent on the thread of the window.
 
 ### Asking the portal yourself
 

@@ -76,6 +76,14 @@ pub const CHECKS: &[(&str, Check)] = &[
         a_text_without_a_taker_is_refused,
     ),
     (
+        "a_file_dialog_closes_with_escape",
+        a_file_dialog_closes_with_escape,
+    ),
+    (
+        "a_file_dialog_tells_where_to_save",
+        a_file_dialog_tells_where_to_save,
+    ),
+    (
         "a_picture_goes_through_the_clipboard",
         a_picture_goes_through_the_clipboard,
     ),
@@ -402,6 +410,51 @@ fn drag_words(stage: &mut Stage, kind: &str) -> Result<Program, String> {
     stage.shows(app::SECOND, Some(app::SECOND_SIZE))?;
     desktop::drag((640, 170), (102, 250))?;
     Ok(words)
+}
+
+fn a_file_dialog_closes_with_escape(stage: &mut Stage) -> Result<(), String> {
+    let app = open_dialog(stage, "pick")?;
+    answer_dialog(app, desktop::escape, "picked Cancelled")
+}
+
+fn a_file_dialog_tells_where_to_save(stage: &mut Stage) -> Result<(), String> {
+    let place = Path::new(env!("CARGO_MANIFEST_DIR")).join(app::SAVED);
+    let app = open_dialog(stage, "save")?;
+    answer_dialog(app, desktop::enter, &format!("picked {}", place.display()))
+}
+
+/// Has the app open a dialog with the line `ask`, and checks that it stays and that the
+/// app goes on beside it.
+fn open_dialog<'a>(stage: &'a mut Stage, ask: &str) -> Result<&'a mut Program, String> {
+    let app = stage.start("plain")?;
+    press_window(app)?;
+    app.ask(ask)?;
+    sleep(REST);
+    app.ask("beside")?;
+    app.wait_for("nothing is called beside", PATIENCE)?;
+    if let Some(early) = app.heard().iter().find(|line| line.starts_with("picked")) {
+        return Err(format!(
+            "the dialog did not stay, the app printed `{early}`"
+        ));
+    }
+    Ok(app)
+}
+
+/// Presses a key until the app prints `line`, because the dialog takes keys only once it
+/// has come up.
+fn answer_dialog(
+    app: &mut Program,
+    press: fn() -> Result<(), String>,
+    line: &str,
+) -> Result<(), String> {
+    let end = Instant::now() + PATIENCE;
+    loop {
+        press()?;
+        let heard = app.wait_for(line, REST);
+        if heard.is_ok() || Instant::now() >= end {
+            return heard;
+        }
+    }
 }
 
 fn a_picture_goes_through_the_clipboard(stage: &mut Stage) -> Result<(), String> {

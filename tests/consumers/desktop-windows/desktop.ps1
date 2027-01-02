@@ -6,6 +6,7 @@
 #   drag <x> <y> <to x> <to y>  moves the mouse with that button down
 #   type <letters>      types letters
 #   escape              presses the Escape key
+#   enter               presses the Enter key
 #   shortcut <letter>   presses a letter with Control
 #   read-clipboard      prints the text on the clipboard
 #   write-clipboard <text>
@@ -115,6 +116,11 @@ switch ($Action) {
         $escape = 0x1B
         Send-Key $escape $true
         Send-Key $escape $false
+    }
+    'enter' {
+        $enter = 0x0D
+        Send-Key $enter $true
+        Send-Key $enter $false
     }
     'shortcut' {
         $control = 0x11

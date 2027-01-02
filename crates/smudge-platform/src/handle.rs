@@ -1,7 +1,7 @@
 //! The open window's native handles, for a library that parents a native
 //! dialog, such as a file picker, to the window.
 //!
-//! On Linux and the BSDs an app needs neither for its file dialogs, which
+//! An app needs none of it for its file dialogs, which
 //! [`files::FileDialog`](crate::files::FileDialog) opens over the window.
 //!
 //! [`with_window_handles`] lends the handles of the window the calling code
@@ -149,13 +149,17 @@ pub fn with_window_handles<R>(lend: impl FnOnce(&WindowHandles) -> R) -> Result<
         return Err(HandleError::NotSupported);
     }
     let surface = window::current().ok_or(HandleError::Unavailable)?;
-    let window = OPEN
-        .with_borrow(|open| {
-            let (_, window) = open.iter().find(|(other, _)| *other == surface)?;
-            window.upgrade()
-        })
-        .ok_or(HandleError::Unavailable)?;
-    Ok(lend(&WindowHandles { window }))
+    let handles = handles_of(surface).ok_or(HandleError::Unavailable)?;
+    Ok(lend(&handles))
+}
+
+/// Returns the handles of the window that shows `surface`, while it is open.
+pub(crate) fn handles_of(surface: SurfaceId) -> Option<WindowHandles> {
+    let window = OPEN.with_borrow(|open| {
+        let (_, window) = open.iter().find(|(other, _)| *other == surface)?;
+        window.upgrade()
+    })?;
+    Some(WindowHandles { window })
 }
 
 /// Returns what the desktop portal of Linux calls the window the calling code runs
@@ -183,9 +187,14 @@ pub fn with_window_handles<R>(lend: impl FnOnce(&WindowHandles) -> R) -> Result<
 /// }
 /// ```
 pub fn portal_parent() -> Option<String> {
+    portal_name(window::current()?)
+}
+
+/// Returns what the desktop portal calls the window that shows `surface`, as
+/// [`portal_parent`] describes.
+pub(crate) fn portal_name(surface: SurfaceId) -> Option<String> {
     #[cfg(all(target_os = "linux", any(feature = "wayland", feature = "x11")))]
     {
-        let surface = window::current()?;
         let window = NAMED.with_borrow(|named| {
             let (_, window) = named.iter().find(|(other, _)| *other == surface)?;
             window.upgrade()
@@ -193,7 +202,10 @@ pub fn portal_parent() -> Option<String> {
         window?.portal_name()
     }
     #[cfg(not(all(target_os = "linux", any(feature = "wayland", feature = "x11"))))]
-    None
+    {
+        let _ = surface;
+        None
+    }
 }
 
 #[cfg(test)]

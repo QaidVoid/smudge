@@ -69,6 +69,11 @@ pub fn escape() -> Result<(), String> {
     script(&["escape"]).map(drop)
 }
 
+/// Presses the Enter key.
+pub fn enter() -> Result<(), String> {
+    script(&["enter"]).map(drop)
+}
+
 /// Presses a letter with the key for shortcuts, which is Control on Windows and
 /// Command on macOS.
 pub fn shortcut(letter: char) -> Result<(), String> {

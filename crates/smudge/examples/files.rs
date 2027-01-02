@@ -2,10 +2,8 @@
 //! the file manager, and a list of the chosen and dropped paths, from which files
 //! can be dragged into other apps.
 //!
-//! Run with `cargo run --example files -p smudge`. On Linux and the BSDs the
-//! dialogs are those of the desktop portal, and the window goes on beside them.
-//! Elsewhere rfd shows the dialog of the system over the window, which stands
-//! still until the dialog closes.
+//! Run with `cargo run --example files -p smudge`. The dialogs are those of the
+//! desktop, and the window goes on beside them.
 
 use smudge::core::theme::ColorScheme;
 use std::path::{Path, PathBuf};
@@ -13,9 +11,8 @@ use std::path::{Path, PathBuf};
 use smudge::core::drag::{DragActions, DragPayload};
 use smudge::core::semantics::Role;
 use smudge::core::theme::ColorValue;
-use smudge::files::{DialogResult, FileDialog, dialogs_supported};
+use smudge::files::{DialogResult, FileDialog};
 use smudge::prelude::*;
-use smudge::window::handle::with_window_handles;
 
 /// The height of the drop zone, in logical pixels.
 const ZONE_HEIGHT: f32 = 120.0;
@@ -74,15 +71,11 @@ fn open_files(paths: RwSignal<Vec<PathBuf>>, told: RwSignal<String>) {
             add_paths(&paths, &files);
         }
     };
-    if dialogs_supported() {
-        FileDialog::new()
-            .title("Open files")
-            .filter("All files", &[])
-            .filter("Pictures", &["png", "jpg", "jpeg", "svg"])
-            .pick_files(done);
-    } else {
-        done(over_window(|dialog| dialog.pick_files()));
-    }
+    FileDialog::new()
+        .title("Open files")
+        .filter("All files", &[])
+        .filter("Pictures", &["png", "jpg", "jpeg", "svg"])
+        .pick_files(done);
 }
 
 fn open_folder(paths: RwSignal<Vec<PathBuf>>, told: RwSignal<String>) {
@@ -91,16 +84,10 @@ fn open_folder(paths: RwSignal<Vec<PathBuf>>, told: RwSignal<String>) {
             add_paths(&paths, &[folder]);
         }
     };
-    if dialogs_supported() {
-        FileDialog::new().title("Open a folder").pick_folder(done);
-    } else {
-        done(over_window(|dialog| dialog.pick_folder()));
-    }
+    FileDialog::new().title("Open a folder").pick_folder(done);
 }
 
 fn save_list(paths: RwSignal<Vec<PathBuf>>, told: RwSignal<String>) {
-    const NAME: &str = "files.txt";
-
     let done = move |answer| {
         let Some(place) = taken(answer, &told) else {
             return;
@@ -114,14 +101,10 @@ fn save_list(paths: RwSignal<Vec<PathBuf>>, told: RwSignal<String>) {
             Err(error) => error.to_string(),
         });
     };
-    if dialogs_supported() {
-        FileDialog::new()
-            .title("Save the list")
-            .file_name(NAME)
-            .save_file(done);
-    } else {
-        done(over_window(|dialog| dialog.set_file_name(NAME).save_file()));
-    }
+    FileDialog::new()
+        .title("Save the list")
+        .file_name("files.txt")
+        .save_file(done);
 }
 
 /// Returns what was chosen, and tells of a dialog that failed.
@@ -134,16 +117,6 @@ fn taken<T>(answer: DialogResult<T>, told: &RwSignal<String>) -> Option<T> {
         }
         _ => None,
     }
-}
-
-/// Shows the dialog of rfd over the window, and waits for its answer.
-///
-/// The dialog remembers the window, so only the answer leaves the closure.
-fn over_window<T>(pick: impl FnOnce(rfd::FileDialog) -> Option<T>) -> DialogResult<T> {
-    with_window_handles(|handles| pick(rfd::FileDialog::new().set_parent(handles)))
-        .ok()
-        .flatten()
-        .map_or(DialogResult::Cancelled, DialogResult::Chosen)
 }
 
 /// Adds the paths to the list, skipping one the list already holds, so a

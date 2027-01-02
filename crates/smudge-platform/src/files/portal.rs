@@ -3,10 +3,11 @@
 use std::path::PathBuf;
 
 use smudge_core::channel::UiSender;
+use smudge_core::window::SurfaceId;
 
 use super::{DialogResult, FileDialog, Kind};
 use crate::bus::dialogs::Wish;
-use crate::handle::portal_parent;
+use crate::handle::portal_name;
 
 pub(super) const SUPPORTED: bool = true;
 
@@ -14,12 +15,13 @@ pub(super) fn open(
     id: u64,
     kind: Kind,
     dialog: FileDialog,
+    window: Option<SurfaceId>,
     answer: UiSender<DialogResult<Vec<PathBuf>>>,
 ) {
     Wish::Open {
         id,
         kind,
-        parent: portal_parent().unwrap_or_default(),
+        parent: window.and_then(portal_name).unwrap_or_default(),
         dialog,
         answer: Box::new(move |result| drop(answer.send(result))),
     }

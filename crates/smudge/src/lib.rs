@@ -243,9 +243,8 @@ pub use smudge_platform::permissions;
 /// Files that the person picks, in the dialogs of a desktop and the screens of
 /// Android.
 ///
-/// Android saves, shares and opens files, and a desktop of Linux or a BSD has the
-/// dialogs of `FileDialog`. Elsewhere each request fails, so shared code needs no
-/// `cfg`.
+/// Android saves, shares and opens files, and a desktop has the dialogs of
+/// `FileDialog`. Elsewhere each request fails, so shared code needs no `cfg`.
 #[cfg(all(any(feature = "wayland", feature = "x11"), target_os = "android"))]
 pub mod files {
     pub use smudge_android::files::{open, save, share, share_text, supported};

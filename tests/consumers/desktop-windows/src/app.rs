@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::BufRead;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use smudge::commands::{self, WindowHandle, WindowLevel};
@@ -13,6 +13,7 @@ use smudge::core::image::Image;
 use smudge::core::input::{ClipboardAction, Handled};
 use smudge::core::reactive::Owner;
 use smudge::core::window::{PopupPlace, PopupSide, SurfaceRole};
+use smudge::files::{DialogResult, FileDialog};
 use smudge::image::{copy_image_with_text, paste_image};
 use smudge::prelude::*;
 
@@ -45,6 +46,8 @@ pub const SUBMENU: Rgb = [32, 120, 128];
 pub const SUBMENU_SIZE: (u16, u16) = (150, 90);
 /// The name of the file that the kind `source` gives away.
 pub const FILE: &str = "Cargo.toml";
+/// The name that the line `save` proposes.
+pub const SAVED: &str = "saved.txt";
 /// The text the field of the kind `filled` starts with.
 pub const TEXT: &str = "copied text";
 /// The text that the kind `words` gives away.
@@ -261,6 +264,13 @@ fn popup(
     })
 }
 
+fn picked(answer: DialogResult<PathBuf>) {
+    match answer {
+        DialogResult::Chosen(path) => println!("picked {}", path.display()),
+        answer => println!("picked {answer:?}"),
+    }
+}
+
 /// Does what each line of the input asks for.
 fn follow_input() {
     let second: RefCell<Option<WindowHandle>> = RefCell::new(None);
@@ -285,6 +295,14 @@ fn follow_input() {
             *second.borrow_mut() = Some(commands::open(attributes, move || glass(&step)));
         }
         "menu" => *menu.borrow_mut() = Some(open_menu()),
+        "pick" => FileDialog::new().title("Check").pick_file(picked),
+        "save" => FileDialog::new()
+            .title("Check")
+            .start_in(env!("CARGO_MANIFEST_DIR"))
+            .file_name(SAVED)
+            .filter("Everything", &[])
+            .filter("Texts", &["txt"])
+            .save_file(picked),
         "leave" => commands::close(),
         "recolor" => step.set(1),
         "stretch" => step.set(2),

@@ -24,17 +24,7 @@ fn neither_a_dialog_nor_its_answer_shows_what_belongs_to_the_person() {
     assert_eq!(format!("{chosen:?}"), "Chosen(..)");
 }
 
-#[cfg(not(all(
-    feature = "_window",
-    unix,
-    not(any(
-        target_os = "redox",
-        target_family = "wasm",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "macos"
-    ))
-)))]
+#[cfg(not(feature = "_window"))]
 #[test]
 fn a_system_without_such_a_dialog_says_so_later() {
     use smudge_core::widget::panel;
