@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "smudge"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "smudge-android",
  "smudge-core",
@@ -1664,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-android"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "jni-sys 0.4.1",
  "rustix",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-core"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "js-sys",
  "rustix",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-cpu"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "bytemuck",
  "png",
@@ -1700,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-image"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "png",
  "rustix",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-locale"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "smudge-core",
  "smudge-widgets",
@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-platform"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "arboard",
  "bytemuck",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-text"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "crop",
  "fontique",
@@ -1780,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "smudge-widgets"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "smudge-core",
  "smudge-text",
