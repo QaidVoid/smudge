@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use smudge_core::app::{App, AppConfig, FrameOutput, RepaintMode};
@@ -1371,11 +1372,10 @@ fn picking_a_button_selects_it_and_names_where_it_was_built() {
 /// image it writes.
 fn copied(app: &mut App, id: smudge_core::tree::WidgetId) -> (String, Vec<u8>) {
     let mut devtools = Devtools::with(app, VIEWPORT, 1.0, true, Shortcut::default());
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
+    static COPIES: AtomicU32 = AtomicU32::new(0);
+    let own = COPIES.fetch_add(1, Ordering::Relaxed);
     devtools.copy_dir =
-        std::env::temp_dir().join(format!("smudge-copy-{}-{nanos}", std::process::id()));
+        std::env::temp_dir().join(format!("smudge-copy-{}-{own}", std::process::id()));
     devtools.app.frame();
     let at = overlay_text(&devtools, "Inspector");
     click(&mut devtools, app, at);
