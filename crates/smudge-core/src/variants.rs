@@ -592,8 +592,15 @@ impl PatchBuilder {
 
     /// Sets whether the node's text draws an underline.
     pub fn underline(self, underline: bool) -> Self {
-        self.push(StyleField::Underline, move |style| {
+        self.push(StyleField::TextLines, move |style| {
             style.paint.underline = underline
+        })
+    }
+
+    /// Sets whether a line runs through the node's text.
+    pub fn strikethrough(self, strikethrough: bool) -> Self {
+        self.push(StyleField::TextLines, move |style| {
+            style.paint.strikethrough = strikethrough
         })
     }
 

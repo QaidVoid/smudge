@@ -6,13 +6,15 @@
 
 use smudge_core::element::show;
 use smudge_core::geometry::{Color, Rect, Size};
+use smudge_core::paint::{DisplayItem, PaintOp};
 use smudge_core::reactive::{RwSignal, prelude::*, signal_local};
 use smudge_core::style::{Align, px};
+use smudge_core::stylesheet::Stylesheet;
 use smudge_core::theme::ColorScheme;
 use smudge_core::theme::{ColorToken, Theme};
 use smudge_core::widget::panel;
 use smudge_test::Harness;
-use smudge_text::{TextSystem, label};
+use smudge_text::{LabelExt, TextSystem, label};
 
 /// The absolute rectangles of every visible node, in paint order.
 fn node_rects(harness: &mut Harness) -> Vec<Rect> {
@@ -503,4 +505,85 @@ fn a_label_that_fits_one_line_again_repaints_in_the_same_rectangle() {
         fresh.frame();
         harness.assert_matches(&fresh);
     }
+}
+
+/// The filled rectangles of a frame with their colors.
+fn lines(harness: &mut Harness) -> Vec<(Rect, Color)> {
+    let list = harness.app().frame().list;
+    let line = |item: &DisplayItem| match item {
+        DisplayItem::Op(PaintOp::FillRect { rect, brush, .. }) => Some((*rect, brush.color()?)),
+        _ => None,
+    };
+    list.items().iter().filter_map(line).collect()
+}
+
+#[test]
+fn lines_under_and_through_a_label_repaint_it_without_layout() {
+    TextSystem::bundled_only().install();
+    let css = RwSignal::new(String::new());
+    let read = css.clone();
+    let mut harness = Harness::new(200.0, 60.0, 1.0, || {
+        panel().child(
+            label("xxxx")
+                .font_size(20.0)
+                .text_color(Color::rgb(200, 0, 0)),
+        )
+    });
+    harness
+        .app()
+        .bind_stylesheet(move || Stylesheet::parse("lines.css", &read.get()));
+    harness.frame();
+    let ink = harness.ink_bounds().expect("the letters");
+    for (decoration, through, under) in [
+        ("line-through", 1, 0),
+        ("underline line-through", 1, 1),
+        ("LINE-THROUGH underline", 1, 1),
+        ("underline", 0, 1),
+        ("none", 0, 0),
+    ] {
+        css.set(format!("label {{ text-decoration: {decoration}; }}"));
+        let report = harness.frame();
+        assert!(!report.layout_ran, "{decoration}");
+        harness.assert_matches_full_repaint();
+        let lines = lines(&mut harness);
+        let inside = |rect: &Rect| rect.y0 > ink.y0 && rect.y1 < ink.y1;
+        let crossing = lines.iter().filter(|(rect, _)| inside(rect)).count();
+        assert_eq!(
+            (crossing, lines.len() - crossing),
+            (through, under),
+            "{decoration}"
+        );
+        for (rect, color) in lines {
+            assert_eq!(color, Color::rgb(200, 0, 0));
+            assert!((rect.x0 - ink.x0).abs() < 2.0 && (rect.x1 - ink.x1).abs() < 2.0);
+        }
+    }
+}
+
+#[test]
+fn a_strikethrough_set_in_code_wins_over_the_sheet_and_ends_before_the_ellipsis() {
+    TextSystem::bundled_only().install();
+    let done = RwSignal::new(true);
+    let struck = done.clone();
+    let mut harness = Harness::new(60.0, 60.0, 1.0, move || {
+        let struck = struck.clone();
+        let text = label("a long line of text").max_lines(Some(1));
+        panel()
+            .width(px(60.0))
+            .child(text.strikethrough(move || struck.get()))
+    });
+    let sheet = Stylesheet::parse("lines.css", "label { text-decoration: underline; }");
+    harness.app().add_stylesheet(sheet);
+    harness.frame();
+    let ink = harness.ink_bounds().expect("the letters");
+    let shown = lines(&mut harness);
+    assert!(!shown.is_empty());
+    assert!(
+        shown
+            .iter()
+            .all(|(rect, _)| rect.y1 < ink.y1 && rect.x1 < ink.x1 - 3.0)
+    );
+    done.set(false);
+    harness.frame();
+    assert_eq!(lines(&mut harness), []);
 }

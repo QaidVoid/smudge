@@ -898,6 +898,7 @@ pub(crate) enum Prop {
     TextAlign,
     Radius,
     Underline,
+    Strikethrough,
     Opacity,
     Transform,
     TransformOrigin,
@@ -955,7 +956,7 @@ impl Prop {
             Self::Italic => StyleField::Italic,
             Self::LineHeight => StyleField::LineHeight,
             Self::TextAlign => StyleField::TextAlign,
-            Self::Underline => StyleField::Underline,
+            Self::Underline | Self::Strikethrough => StyleField::TextLines,
             Self::Opacity => StyleField::Opacity,
             Self::Transform => StyleField::Transform,
             Self::TransformOrigin => StyleField::TransformOrigin,
@@ -2983,6 +2984,22 @@ impl<W: Widget> Element<W> {
         self.paint_value(Prop::Underline, underline, |paint, underline| {
             paint.underline = underline
         })
+    }
+
+    /// Sets whether a line runs through the node's text, in its text color, as
+    /// for a price that no longer counts. This repaints the node without laying
+    /// it out again.
+    ///
+    /// A label reads it. A rich text paragraph strikes out single spans instead,
+    /// and widgets without text ignore it. Like
+    /// [`underline`](Element::underline), it takes the place of the
+    /// `text-decoration` of a stylesheet, which sets both lines.
+    pub fn strikethrough(self, strikethrough: impl Into<Value<bool>>) -> Self {
+        self.paint_value(
+            Prop::Strikethrough,
+            strikethrough,
+            |paint, strikethrough| paint.strikethrough = strikethrough,
+        )
     }
 
     /// Sets the corner radius of the background and the border, the same on all

@@ -285,7 +285,15 @@ pub(super) fn apply(
             _ => {}
         },
         Opacity => scalar!(paint.opacity, Number, Some),
-        TextDecorationLine => scalar!(paint.underline, Bool, Some),
+        TextDecorationLine => {
+            let (under, through) = match (from, value) {
+                (Some((source, _)), _) => (source.paint.underline, source.paint.strikethrough),
+                (None, CssValue::TextLines(under, through)) => (*under, *through),
+                _ => return,
+            };
+            style.paint.underline = under;
+            style.paint.strikethrough = through;
+        }
         Transition => scalar!(paint.transition, Spring, Some),
         BorderTopWidth
         | BorderRightWidth

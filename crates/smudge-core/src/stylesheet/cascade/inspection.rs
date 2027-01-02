@@ -448,9 +448,15 @@ impl Priority {
             format!("{:?}", paint.corner_radius)
         );
         field!(
-            Underline,
+            TextLines,
             TextDecorationLine,
-            if paint.underline { "underline" } else { "none" }.to_owned()
+            match (paint.underline, paint.strikethrough) {
+                (false, false) => "none",
+                (true, false) => "underline",
+                (false, true) => "line-through",
+                (true, true) => "underline line-through",
+            }
+            .to_owned()
         );
         field!(Opacity, Opacity, paint.opacity.to_string());
         field!(Transition, Transition, format!("{:?}", paint.transition));

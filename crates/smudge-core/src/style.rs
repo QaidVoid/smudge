@@ -517,7 +517,8 @@ pub(crate) enum StyleField {
     LineHeight,
     TextAlign,
     CornerRadius,
-    Underline,
+    /// The lines under and through the text, which one property sets.
+    TextLines,
     Opacity,
     Transition,
     Transform,
@@ -622,7 +623,8 @@ impl PropSet {
         copy!(LineHeight, text.line_height);
         copy!(TextAlign, text.align);
         copy!(CornerRadius, paint.corner_radius);
-        copy!(Underline, paint.underline);
+        copy!(TextLines, paint.underline);
+        copy!(TextLines, paint.strikethrough);
         copy!(Opacity, paint.opacity);
         copy!(Transition, paint.transition);
         if self.contains(StyleField::Transform) {
@@ -1062,6 +1064,9 @@ pub struct PaintProps {
     /// the line in its text color under its glyph runs; a widget without
     /// text ignores it.
     pub underline: bool,
+    /// Whether a line runs through the node's text, in its text color. A label
+    /// paints it over its glyph runs; a widget without text ignores it.
+    pub strikethrough: bool,
     /// How opaque the node and everything under it draw, from 0.0, which
     /// draws nothing, to 1.0, the default, which draws as usual. The subtree
     /// is drawn as one group and blended at this opacity, so overlapping
@@ -1383,6 +1388,7 @@ impl Default for PaintProps {
             rare: None,
             corner_radius: CornerValues::default(),
             underline: false,
+            strikethrough: false,
             opacity: 1.0,
             transition: None,
         }

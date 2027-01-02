@@ -201,6 +201,8 @@ pub(crate) enum CssValue {
     Length(CssLength),
     Number(f32),
     Bool(bool),
+    /// Whether lines run under and through text.
+    TextLines(bool, bool),
     FontWeight(u16),
     TextAlign(crate::style::TextAlign),
     FontFamilies(Rc<[CssFamily]>),
@@ -473,6 +475,23 @@ fn border(input: &str) -> Result<Values, String> {
         (BorderColor, color),
     ]);
     Ok(values)
+}
+
+fn text_lines(input: &str) -> Result<CssValue, String> {
+    if input.eq_ignore_ascii_case("none") {
+        return Ok(CssValue::TextLines(false, false));
+    }
+    let (mut under, mut through) = (false, false);
+    for item in space_values(input)? {
+        let is_under = keyword(
+            item,
+            &[("underline", true), ("line-through", false)],
+            "expected underline, line-through or none",
+        )?;
+        under |= is_under;
+        through |= !is_under;
+    }
+    Ok(CssValue::TextLines(under, through))
 }
 
 /// Parses the border of one side, whose style can only be solid.
@@ -1033,11 +1052,7 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         Content => content(input)?,
         BoxShadow => shadows(input)?,
         Opacity => V::Number(number(input)?.clamp(0.0, 1.0)),
-        TextDecorationLine => V::Bool(keyword(
-            input,
-            &[("underline", true), ("none", false)],
-            "expected underline or none",
-        )?),
+        TextDecorationLine => text_lines(input)?,
         FontStyle => V::Bool(keyword(
             input,
             &[("normal", false), ("italic", true)],

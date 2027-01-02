@@ -65,8 +65,8 @@ Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false,
   FontWeight: FontWeight(800)
   FontStyle: Bool(true)
   LineHeight: Number(1.3)
-  TextDecorationLine: Bool(true)
-  TextDecorationLine: Bool(false)
+  TextDecorationLine: TextLines(true, false)
+  TextDecorationLine: TextLines(false, false)
   Transition: Spring(Some(Spring { stiffness: 300.0, damping: 24.0, mass: 1.0 }))
 Selector { compounds: [Compound { name: Some("button"), classes: ["quiet", "primary"], root: false, interactions: 61, conditions: 0, absent: 0, excluded: [], part: None, additional_ancestors: [], impossible: false }], combinators: [], specificity: (7, 1) }
 Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false, interactions: 0, conditions: 0, absent: 0, excluded: [], part: None, additional_ancestors: [], impossible: false }, Compound { name: None, classes: ["quiet", "target"], root: false, interactions: 46, conditions: 0, absent: 0, excluded: [], part: None, additional_ancestors: [], impossible: false }], combinators: [Descendant], specificity: (7, 1) }

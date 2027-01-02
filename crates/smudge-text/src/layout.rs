@@ -16,7 +16,7 @@ use crate::style::TextStyle;
 use crate::system::TextSystem;
 use parley::StyleProperty;
 use parley::fontique::Synthesis;
-use parley::layout::{Affinity, ClusterSide, YieldData};
+use parley::layout::{Affinity, ClusterSide, FontMetrics, YieldData};
 use parley::style::LineHeight;
 use parley::{
     Alignment, BaseDirection, Brush, Cluster, Cursor, OverflowWrap, PositionedLayoutItem,
@@ -634,10 +634,23 @@ impl TextLayout {
     /// not underlined. On a truncated line the underlines cover only the
     /// text that survives and do not extend into the ellipsis.
     pub fn underlines(&self, origin: Point) -> Vec<Rect> {
+        self.lines_along(origin, |font| (font.underline_offset, font.underline_size))
+    }
+
+    /// Returns the rectangle through every glyph run of every kept line, as
+    /// [`TextLayout::underlines`] returns those beneath, at the font's own
+    /// strikethrough offset and with its thickness.
+    pub fn strikethroughs(&self, origin: Point) -> Vec<Rect> {
+        self.lines_along(origin, strike)
+    }
+
+    /// Returns a rectangle along every glyph run of every kept line. `place`
+    /// gives how far its top is above the baseline, and its thickness.
+    fn lines_along(&self, origin: Point, place: fn(&FontMetrics) -> (f32, f32)) -> Vec<Rect> {
         let truncation = self.truncation.as_ref();
         let kept_lines = truncation.map_or(usize::MAX, |truncation| truncation.kept_lines);
         let rtl = self.layout.is_rtl();
-        let mut underlines = Vec::new();
+        let mut rects = Vec::new();
         let aligned = placed(&self.layout);
         for (line_index, line) in self.layout.lines().enumerate().take(kept_lines) {
             let cut = truncation
@@ -663,9 +676,9 @@ impl TextLayout {
                 if cut.is_some_and(|cut| rtl && index < cut.run) {
                     continue;
                 }
-                let metrics = run.run().font_metrics();
-                let top = origin.y + run.baseline() - metrics.underline_offset;
-                let bottom = top + metrics.underline_size.max(1.0);
+                let (offset, thickness) = place(run.run().font_metrics());
+                let top = origin.y + run.baseline() - offset;
+                let bottom = top + thickness.max(1.0);
                 let mut left = run.offset();
                 let mut right = left + run.advance();
                 trim_hanging_whitespace(rtl, at, items, hanging, &mut left, &mut right);
@@ -679,12 +692,23 @@ impl TextLayout {
                     right += placed.shift;
                 }
                 if right > left {
-                    underlines.push(Rect::new(origin.x + left, top, origin.x + right, bottom));
+                    rects.push(Rect::new(origin.x + left, top, origin.x + right, bottom));
                 }
             }
         }
-        underlines
+        rects
     }
+}
+
+/// Returns how far above the baseline a strikethrough starts, and its thickness,
+/// which is that of an underline in a font that names none.
+fn strike(font: &FontMetrics) -> (f32, f32) {
+    let thickness = if font.strikethrough_size > 0.0 {
+        font.strikethrough_size
+    } else {
+        font.underline_size
+    };
+    (font.strikethrough_offset, thickness)
 }
 
 /// Returns the advance of `line` without the whitespace that hangs past
@@ -1823,16 +1847,11 @@ impl RichLayout {
                 if x1 <= x0 {
                     continue;
                 }
-                let font = run.run().font_metrics();
-                let top = origin.y + run.baseline() - font.strikethrough_offset;
-                let thickness = if font.strikethrough_size > 0.0 {
-                    font.strikethrough_size
-                } else {
-                    font.underline_size
-                }
-                .max(1.0);
+                let (offset, thickness) = strike(run.run().font_metrics());
+                let top = origin.y + run.baseline() - offset;
+                let bottom = top + thickness.max(1.0);
                 rects.push((
-                    Rect::new(origin.x + x0, top, origin.x + x1, top + thickness),
+                    Rect::new(origin.x + x0, top, origin.x + x1, bottom),
                     run.style().brush as usize,
                 ));
             }

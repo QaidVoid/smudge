@@ -30,6 +30,7 @@ let card = panel()
 | `shadows` | An `Rc<[Shadow]>`, or a closure returning one, with outer shadow layers in paint order. |
 | `text_color` | A color or token, as for `background`. Text inherits it from the nearest ancestor that sets it, including a container. |
 | `underline` | Whether a label's text draws an underline, in its text color. Rich text uses [`::link`](#parts) for link underlines. Containers ignore this setting. |
+| `strikethrough` | Whether a line runs through a label's text, in its text color. The spans of a rich text have a `strikethrough` of their own. In code as in a stylesheet, the two lines are one setting, so either of them replaces the `text-decoration` of a sheet. |
 
 `Color::rgb(r, g, b)` and `Color::rgba(r, g, b, a)` take 8-bit sRGB channels. `Color::hsl(h, s, l)` and `Color::hsla(h, s, l, a)` build a color the way a palette is written down: `h` in degrees, `s` and `l` from 0 to 1, both clamped, and `Color::hsl(214.0, 0.77, 0.53)` is a sky blue. `Color::WHITE`, `Color::BLACK` and `Color::TRANSPARENT` are predefined.
 

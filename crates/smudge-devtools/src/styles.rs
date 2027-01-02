@@ -356,15 +356,16 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
             add(name, true, value);
         }
     }
-    add(
-        "underline",
-        paint.underline != was.underline,
-        if paint.underline {
-            String::from("on")
-        } else {
-            String::from("off")
-        },
-    );
+    for (name, on, default) in [
+        ("underline", paint.underline, was.underline),
+        ("strikethrough", paint.strikethrough, was.strikethrough),
+    ] {
+        add(
+            name,
+            on != default,
+            String::from(if on { "on" } else { "off" }),
+        );
+    }
     add(
         "radius",
         paint.corner_radius != was.corner_radius,

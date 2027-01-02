@@ -514,8 +514,8 @@ impl Label {
         self.paint_runs(layout, cx.content.origin(), cx, out);
     }
 
-    /// Paints the glyphs and the underlines of `layout` with its top left
-    /// corner at `origin`.
+    /// Paints the glyphs of `layout` with its top left
+    /// corner at `origin`, and the lines under and through them.
     fn paint_runs(
         &self,
         layout: &TextLayout,
@@ -532,15 +532,15 @@ impl Label {
             brush: brush.clone(),
             run: Arc::clone(run),
         }));
-        if cx.style.paint.underline {
-            for rect in layout.underlines(origin) {
-                out.push(PaintOp::FillRect {
-                    rect,
-                    radius: Corners::ZERO,
-                    brush: brush.clone(),
-                });
-            }
-        }
+        let paint = &cx.style.paint;
+        let under = paint.underline.then(|| layout.underlines(origin));
+        let through = paint.strikethrough.then(|| layout.strikethroughs(origin));
+        let lines = under.into_iter().chain(through).flatten();
+        out.extend(lines.map(|rect| PaintOp::FillRect {
+            rect,
+            radius: Corners::ZERO,
+            brush: brush.clone(),
+        }));
     }
 }
 

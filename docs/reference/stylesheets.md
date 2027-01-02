@@ -246,7 +246,7 @@ Default, desktop and app sheets can set these properties.
 | `filter` | `none`, or `blur(length)`, `brightness()`, `contrast()`, `saturate()` and `grayscale()` with a number or a percentage. [Changes the finished picture](#filters) of an element | No |
 | `backdrop-filter` | The same for what lies behind an element | No |
 | `color` | Color, or a [gradient](#gradients), of which children inherit one color | Yes |
-| `text-decoration`, `text-decoration-line` | `underline`, `none` | No |
+| `text-decoration`, `text-decoration-line` | `underline`, `line-through`, both, or `none`. Labels draw both, links in rich text only `underline` | No |
 | `padding` | One to four lengths or percentages | No |
 | `padding-top`, `padding-right`, `padding-bottom`, `padding-left` | Length or percentage | No |
 | `padding-inline-start`, `padding-inline-end` | Length or percentage for the side where a line of text starts or ends | No |
