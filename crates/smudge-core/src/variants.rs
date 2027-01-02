@@ -411,6 +411,7 @@ impl PatchBuilder {
         self.push(StyleField::BorderColor, move |style| {
             style.paint.border_color = Some(color);
             style.paint.set_gradient(GradientSlot::Border, None);
+            style.paint.set_border_side_colors(None);
         })
     }
 
@@ -422,6 +423,7 @@ impl PatchBuilder {
             style
                 .paint
                 .set_gradient(GradientSlot::Border, Some(gradient.clone()));
+            style.paint.set_border_side_colors(None);
         })
     }
 

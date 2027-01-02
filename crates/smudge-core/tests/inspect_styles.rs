@@ -250,6 +250,24 @@ fn a_border_side_in_reading_order_marks_the_named_side_it_overrides() {
 }
 
 #[test]
+fn a_later_border_color_overrides_those_of_the_sides() {
+    let mut h = Harness::new(80.0, 80.0, 1.0, || panel().style_name("tile"));
+    h.app().add_stylesheet(sheet(
+        "tile { border-top-color: red; border-color: blue; border-left: 2px solid lime; }",
+    ));
+    h.frame();
+    let root = h.app().node_at(INSIDE).expect("root");
+    let view = styles(&mut h, root);
+    let rule = view.rules.iter().find(|r| r.origin == "app").expect("app");
+    let marks: Vec<_> = rule.declarations.iter().map(|d| d.overridden).collect();
+    assert_eq!(marks, [true, false, false]);
+    assert_eq!(
+        rule.declarations[1].overridden_longhands,
+        ["border-left-color"]
+    );
+}
+
+#[test]
 fn override_marks_cover_just_the_longhands_that_lost_after_substitution() {
     let mut h = Harness::new(80.0, 80.0, 1.0, || {
         panel().style_name("tile").margin(px(1.0))

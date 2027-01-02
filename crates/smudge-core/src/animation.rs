@@ -28,7 +28,7 @@ use web_time::Instant;
 
 use crate::filter::Filter;
 use crate::geometry::{Color, Corners};
-use crate::style::{Style, WritingDirection};
+use crate::style::{Edges, Style, WritingDirection};
 use crate::stylesheet::Ink;
 use crate::theme::{ColorValue, RadiusValue, Theme};
 use crate::transform::Transform;
@@ -408,6 +408,9 @@ pub(crate) struct Transition {
     background: ColorTrack,
     /// The color of the node's border.
     border: ColorTrack,
+    /// The colors of the border's sides, while one has a color of its own or
+    /// still moves away from it.
+    sides: Option<Box<[ColorTrack; 4]>>,
     /// The color the node's text paints with.
     text: ColorTrack,
     /// The radii of the node's four corners, once the node has painted.
@@ -473,6 +476,7 @@ impl Transition {
             spring,
             background: ColorTrack::default(),
             border: ColorTrack::default(),
+            sides: None,
             text: ColorTrack {
                 switches_unset: true,
                 ..ColorTrack::default()
@@ -612,6 +616,12 @@ impl Transition {
         if active {
             self.animated.clone_from(resolved);
         }
+        let whole = target(paint.border_color);
+        let sides = paint.border_side_colors().map(|sides| {
+            [sides.top, sides.right, sides.bottom, sides.left]
+                .map(|own| target(own.or(paint.border_color)))
+        });
+        let moving_sides = self.update_sides(sides, whole, border, now, jump || is_new, spring);
         let moving_text = self.update_text(resolved, theme, now, jump || join_text);
         let animated = &mut self.animated.paint;
         animated.background = background.map(ColorValue::Literal);
@@ -621,6 +631,7 @@ impl Transition {
         (
             moving_background
                 || moving_border
+                || moving_sides
                 || moving_text
                 || moving_turn
                 || moving_filter
@@ -628,6 +639,46 @@ impl Transition {
                 || !opacity_settled,
             radius_settled,
         )
+    }
+
+    /// Moves the colors of the border's sides to `goals` and returns whether one
+    /// of them still moves. Without goals the sides go back to `whole`, the color
+    /// of the border. The first goals start at `shown`, which the border has now.
+    fn update_sides(
+        &mut self,
+        goals: Option<[Option<Color>; 4]>,
+        whole: Option<Color>,
+        shown: Option<Color>,
+        now: Instant,
+        jump: bool,
+        spring: Spring,
+    ) -> bool {
+        if self.sides.is_none() && goals.is_none() {
+            return false;
+        }
+        let tracks = self.sides.get_or_insert_with(|| {
+            let mut track = ColorTrack::default();
+            track.update(shown, spring, now, true);
+            Box::new([track; 4])
+        });
+        let moved = std::array::from_fn(|side| {
+            let goal = goals.map_or(whole, |goals| goals[side]);
+            tracks[side].update(goal, spring, now, jump)
+        });
+        let moving = moved.iter().any(|(_, moving)| *moving);
+        let [top, right, bottom, left] =
+            moved.map(|(color, _): (Option<Color>, bool)| color.map(ColorValue::Literal));
+        if goals.is_none() && !moving {
+            self.sides = None;
+        } else {
+            self.animated.paint.set_border_side_colors(Some(Edges {
+                top,
+                right,
+                bottom,
+                left,
+            }));
+        }
+        moving
     }
 
     /// Moves the parts of the transform, each by its own, and returns whether

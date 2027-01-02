@@ -603,6 +603,10 @@ impl PropSet {
                     .set_gradient(slot, source.paint.gradient(slot).cloned());
             }
         }
+        if self.contains(StyleField::BorderColor) {
+            let sides = source.paint.border_side_colors();
+            style.paint.set_border_side_colors(sides);
+        }
         clone_field!(BorderDash, paint.border_dash);
         copy!(StrokeCap, paint.stroke_cap);
         copy!(StrokeJoin, paint.stroke_join);
@@ -1119,6 +1123,20 @@ impl PaintProps {
         }
     }
 
+    /// Returns the colors that single sides of the border have in the place of
+    /// [`PaintProps::border_color`], or `None` when no side has one.
+    pub fn border_side_colors(&self) -> Option<Edges<Option<ColorValue>>> {
+        self.rare.as_ref()?.border_sides
+    }
+
+    /// Sets what [`PaintProps::border_side_colors`] returns. It allocates only
+    /// for a color.
+    pub fn set_border_side_colors(&mut self, sides: Option<Edges<Option<ColorValue>>>) {
+        if sides != self.border_side_colors() {
+            Rc::make_mut(self.rare.get_or_insert_default()).border_sides = sides;
+        }
+    }
+
     /// Returns how the node is turned, scaled, skewed and moved, or `None` when
     /// it is drawn where the layout put it.
     pub fn transform(&self) -> Option<Transform> {
@@ -1322,6 +1340,8 @@ pub(crate) struct Rare {
     /// Where a fade in comes from and a fade out goes to.
     pub(crate) fade_transform: Option<Transform>,
     pub(crate) cursor: Option<crate::window::Cursor>,
+    /// The colors of single sides of the border.
+    pub(crate) border_sides: Option<Edges<Option<ColorValue>>>,
     /// The gradients in the place of the colors, by their [`GradientSlot`].
     pub(crate) gradients: [Option<Rc<BoxGradient>>; 3],
     pub(crate) transform: Option<Transform>,

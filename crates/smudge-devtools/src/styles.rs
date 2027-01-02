@@ -316,6 +316,18 @@ pub(crate) fn style_lines(style: &Style) -> Vec<(&'static str, String)> {
             value.map_or_else(|| String::from("none"), color),
         );
     }
+    if let Some(sides) = paint.border_side_colors() {
+        for (name, own) in [
+            ("border top color", sides.top),
+            ("border right color", sides.right),
+            ("border bottom color", sides.bottom),
+            ("border left color", sides.left),
+        ] {
+            if let Some(own) = own {
+                add(name, true, color(own));
+            }
+        }
+    }
     for (name, value) in [
         ("stroke cap", paint.stroke_cap.map(|cap| format!("{cap:?}"))),
         (

@@ -8,8 +8,10 @@ use std::rc::Rc;
 use crate::box_gradient::Line;
 use crate::inspect::{CustomProperty, NodeStyles, StyleDeclaration, StyleRule, StyleSource};
 use crate::path::{LineCap, LineJoin};
-use crate::style::{GradientSlot, Length, PaintProps, PropSet, Style, StyleField};
-use crate::stylesheet::property::{PROPERTY_NAMES, invalid_at_computed_value};
+use crate::style::{
+    GradientSlot, Length, PaintProps, PropSet, Style, StyleField, WritingDirection,
+};
+use crate::stylesheet::property::{BORDER_COLORS, PROPERTY_NAMES, invalid_at_computed_value};
 use crate::stylesheet::selector::Compound;
 use crate::stylesheet::{CssValue, Declaration, Property, Stylesheet, is_css_space, tokens};
 use crate::theme::ColorValue;
@@ -124,7 +126,7 @@ impl Cascade {
                         value.to_owned(),
                         parts
                             .iter()
-                            .map(|(p, _)| p.physical(inline.direction).name()),
+                            .flat_map(|(property, _)| names(property, inline.direction)),
                     )
                 } else {
                     priority.record(
@@ -132,7 +134,7 @@ impl Cascade {
                         value.to_owned(),
                         group
                             .iter()
-                            .map(|d| d.property.physical(inline.direction).name()),
+                            .flat_map(|decl| names(&decl.property, inline.direction)),
                     )
                 };
                 declarations.push(step);
@@ -365,11 +367,7 @@ impl Priority {
             BackgroundColor,
             shade(paint, paint.background, GradientSlot::Background)
         );
-        field!(
-            BorderColor,
-            BorderColor,
-            shade(paint, paint.border_color, GradientSlot::Border)
-        );
+        field!(BorderColor, BorderColor, border_shade(paint));
         field!(BorderDash, BorderDash, format!("{:?}", paint.border_dash));
         field!(
             StrokeCap,
@@ -483,6 +481,29 @@ fn length(length: Length) -> String {
 }
 
 /// Returns a color, or the gradient that shows in its place.
+/// Returns the names of what a declaration of `property` decides, where the
+/// color of a border decides the colors of its sides too.
+fn names(property: &Property, direction: WritingDirection) -> impl Iterator<Item = &str> {
+    let sides: &[Property] = if *property == Property::BorderColor {
+        BORDER_COLORS
+    } else {
+        &[]
+    };
+    std::iter::once(property.physical(direction).name()).chain(sides.iter().map(Property::name))
+}
+
+/// Writes the color of a border, or those of its four sides in the order of a
+/// stylesheet.
+fn border_shade(paint: &PaintProps) -> String {
+    let whole = shade(paint, paint.border_color, GradientSlot::Border);
+    let Some(sides) = paint.border_side_colors() else {
+        return whole;
+    };
+    [sides.top, sides.right, sides.bottom, sides.left]
+        .map(|own| own.map_or_else(|| whole.clone(), |own| color(Some(own))))
+        .join(" ")
+}
+
 fn shade(paint: &PaintProps, value: Option<ColorValue>, slot: GradientSlot) -> String {
     let Some(gradient) = paint.gradient(slot) else {
         return color(value);

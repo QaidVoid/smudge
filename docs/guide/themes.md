@@ -126,7 +126,7 @@ not. This draws a line between the rows of a list, rounds its ends and marks
 the row that has the focus:
 
 ```css
-.contact:not(:last-child) { border-bottom-width: 1px; border-color: var(--border); }
+.contact:not(:last-child) { border-bottom: 1px solid var(--border); }
 .contact:first-child { border-radius: 8px 8px 0 0; }
 .contact:last-child { border-radius: 0 0 8px 8px; }
 .contact:focus-within { background: var(--surface-selected); }

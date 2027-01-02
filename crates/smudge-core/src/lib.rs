@@ -13,6 +13,7 @@
 pub mod animation;
 pub mod app;
 mod back;
+mod border;
 mod box_gradient;
 pub mod brush;
 pub mod channel;

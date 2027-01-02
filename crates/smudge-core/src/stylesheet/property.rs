@@ -79,6 +79,12 @@ properties! {
     BackgroundColor => ("background-color", true, false),
     Background => ("background", true, false),
     BorderColor => ("border-color", true, false),
+    BorderTopColor => ("border-top-color", true, false),
+    BorderRightColor => ("border-right-color", true, false),
+    BorderBottomColor => ("border-bottom-color", true, false),
+    BorderLeftColor => ("border-left-color", true, false),
+    BorderInlineStartColor => ("border-inline-start-color", true, false),
+    BorderInlineEndColor => ("border-inline-end-color", true, false),
     BorderWidth => ("border-width", true, false),
     BorderTopWidth => ("border-top-width", true, false),
     BorderRightWidth => ("border-right-width", true, false),
@@ -89,6 +95,10 @@ properties! {
     BorderStyle => ("border-style", true, false),
     BorderDash => ("border-dash", true, false),
     Border => ("border", true, false),
+    BorderTop => ("border-top", true, false),
+    BorderRight => ("border-right", true, false),
+    BorderBottom => ("border-bottom", true, false),
+    BorderLeft => ("border-left", true, false),
     StrokeLinecap => ("stroke-linecap", true, false),
     StrokeLinejoin => ("stroke-linejoin", true, false),
     StrokeWidth => ("stroke-width", true, false),
@@ -224,6 +234,8 @@ impl Property {
         let (at_start, left, right) = match self {
             Self::BorderInlineStartWidth => (true, &Self::BorderLeftWidth, &Self::BorderRightWidth),
             Self::BorderInlineEndWidth => (false, &Self::BorderLeftWidth, &Self::BorderRightWidth),
+            Self::BorderInlineStartColor => (true, &Self::BorderLeftColor, &Self::BorderRightColor),
+            Self::BorderInlineEndColor => (false, &Self::BorderLeftColor, &Self::BorderRightColor),
             Self::PaddingInlineStart => (true, &Self::PaddingLeft, &Self::PaddingRight),
             Self::PaddingInlineEnd => (false, &Self::PaddingLeft, &Self::PaddingRight),
             Self::MarginInlineStart => (true, &Self::MarginLeft, &Self::MarginRight),
@@ -269,6 +281,12 @@ const BORDER_EDGES: &[Property; 4] = &[
     BorderRightWidth,
     BorderBottomWidth,
     BorderLeftWidth,
+];
+pub(super) const BORDER_COLORS: &[Property; 4] = &[
+    BorderTopColor,
+    BorderRightColor,
+    BorderBottomColor,
+    BorderLeftColor,
 ];
 const CORNERS: &[Property; 4] = &[
     BorderTopLeftRadius,
@@ -377,6 +395,10 @@ fn match_global(prop: &Property, input: &str) -> Option<Values> {
         BorderWidth => BORDER_EDGES,
         BorderRadius => CORNERS,
         Border => ALL_BORDER,
+        BorderTop => &[BorderTopWidth, BorderTopColor][..],
+        BorderRight => &[BorderRightWidth, BorderRightColor][..],
+        BorderBottom => &[BorderBottomWidth, BorderBottomColor][..],
+        BorderLeft => &[BorderLeftWidth, BorderLeftColor][..],
         BorderStyle => BORDER_STYLE,
         Padding => PADDING_EDGES,
         Margin => MARGIN_EDGES,
@@ -450,6 +472,38 @@ fn border(input: &str) -> Result<Values, String> {
         (BorderDash, CssValue::Dash(Rc::from([]))),
         (BorderColor, color),
     ]);
+    Ok(values)
+}
+
+/// Parses the border of one side, whose style can only be solid.
+fn border_side(width: Property, color: Property, input: &str) -> Result<Values, String> {
+    if input.eq_ignore_ascii_case("none") {
+        return Ok(vec![(width, CssValue::Length(CssLength::Px(0.0)))]);
+    }
+    let (own, paint) = border_parts(input, component_color)?;
+    Ok(vec![
+        (width, CssValue::Length(own)),
+        (color, CssValue::Color(paint)),
+    ])
+}
+
+/// Parses one color or gradient for the whole border, or up to four colors for
+/// its sides.
+fn border_color(input: &str) -> Result<Values, String> {
+    let items = space_values(input)?;
+    let [top, right, rest @ ..] = items.as_slice() else {
+        return Ok(vec![(BorderColor, paint(input)?)]);
+    };
+    let (bottom, left) = match rest {
+        [] => (top, right),
+        [bottom] => (bottom, right),
+        [bottom, left] => (bottom, left),
+        _ => return Err("expected one to four colors".into()),
+    };
+    let mut values = vec![(BorderColor, CssValue::Color(component_color(top)?))];
+    for (side, color) in BORDER_COLORS.iter().zip([top, right, bottom, left]) {
+        values.push((side.clone(), CssValue::Color(component_color(color)?)));
+    }
     Ok(values)
 }
 
@@ -918,12 +972,23 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
         other => other,
     };
     let value = match canonical {
-        BackgroundColor | Color | BorderColor => paint(input)?,
+        BackgroundColor | Color => paint(input)?,
         BorderStyle => {
             return border_style(input)
                 .map_err(|error| keyword_error(input, &["solid", "none"], error));
         }
         Border => return border(input),
+        BorderTop => return border_side(BorderTopWidth, BorderTopColor, input),
+        BorderRight => return border_side(BorderRightWidth, BorderRightColor, input),
+        BorderBottom => return border_side(BorderBottomWidth, BorderBottomColor, input),
+        BorderLeft => return border_side(BorderLeftWidth, BorderLeftColor, input),
+        BorderColor => return border_color(input),
+        BorderTopColor
+        | BorderRightColor
+        | BorderBottomColor
+        | BorderLeftColor
+        | BorderInlineStartColor
+        | BorderInlineEndColor => V::Color(component_color(input)?),
         BorderDash => dash(input)?,
         BorderWidth => {
             return expand_edges(BORDER_EDGES, input, false, false, false).map_err(str::to_owned);

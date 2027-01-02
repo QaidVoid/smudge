@@ -221,12 +221,15 @@ Default, desktop and app sheets can set these properties.
 | Property | Values | Inherits |
 | --- | --- | --- |
 | `background-color`, `background` | One color or [gradient](#gradients) | No |
-| `border-color` | One color or [gradient](#gradients) for all edges | No |
+| `border-color` | One color or [gradient](#gradients) for the whole border, or two to four colors for its sides | No |
+| `border-top-color`, `border-right-color`, `border-bottom-color`, `border-left-color` | Color of one side. A later `border-color` takes it back | No |
+| `border-inline-start-color`, `border-inline-end-color` | Color for the side where a line of text starts or ends | No |
+| `border-top`, `border-right`, `border-bottom`, `border-left` | Width, `solid` and a color for one side, or `none` | No |
 | `border-width` | One to four lengths | No |
 | `border-top-width`, `border-right-width`, `border-bottom-width`, `border-left-width` | Length | No |
 | `border-inline-start-width`, `border-inline-end-width` | Length for the side where a line of text starts or ends, which follows the writing direction. A later rule for the same side wins, whichever way it names the side | No |
 | `border-style` | `solid` clears the dash pattern. `none` sets widths to zero | No |
-| `border-dash` | `none` or lengths separated by spaces or commas, at least one positive | No |
+| `border-dash` | `none` or lengths separated by spaces or commas, at least one positive. A dashed border has one color | No |
 | `stroke-linecap` | `butt`, `round`, `square` | No |
 | `stroke-linejoin` | `miter`, `round`, `bevel` | No |
 | `stroke-width` | Length. Zero draws no line | No |

@@ -48,9 +48,11 @@ impl Side {
     /// Returns the side `property` names in a box written in `direction`.
     fn of(property: &Property, direction: WritingDirection) -> Self {
         match property.physical(direction) {
-            BorderTopWidth | PaddingTop | MarginTop | Top => Self::Top,
-            BorderRightWidth | PaddingRight | MarginRight | Right => Self::Right,
-            BorderBottomWidth | PaddingBottom | MarginBottom | Bottom => Self::Bottom,
+            BorderTopWidth | BorderTopColor | PaddingTop | MarginTop | Top => Self::Top,
+            BorderRightWidth | BorderRightColor | PaddingRight | MarginRight | Right => Self::Right,
+            BorderBottomWidth | BorderBottomColor | PaddingBottom | MarginBottom | Bottom => {
+                Self::Bottom
+            }
             _ => Self::Left,
         }
     }
@@ -180,7 +182,49 @@ pub(super) fn apply(
     }
     match property {
         BackgroundColor => color!(background, GradientSlot::Background),
-        BorderColor => color!(border_color, GradientSlot::Border),
+        BorderColor => {
+            color!(border_color, GradientSlot::Border);
+            let sides = from.and_then(|(source, _)| source.paint.border_side_colors());
+            let sides = sides.map(|sides| {
+                let own = |color: Option<ColorValue>| {
+                    color.map(|color| super::cascade_color(color, parent_theme).into())
+                };
+                Edges {
+                    top: own(sides.top),
+                    right: own(sides.right),
+                    bottom: own(sides.bottom),
+                    left: own(sides.left),
+                }
+            });
+            style.paint.set_border_side_colors(sides);
+        }
+        BorderTopColor
+        | BorderRightColor
+        | BorderBottomColor
+        | BorderLeftColor
+        | BorderInlineStartColor
+        | BorderInlineEndColor => {
+            let color = match (from, value) {
+                (Some((source, direction)), _) => {
+                    let mut sides = source.paint.border_side_colors();
+                    let own = sides
+                        .as_mut()
+                        .and_then(|sides| *Side::of(property, direction).slot(sides));
+                    own.or(source.paint.border_color)
+                        .map(|color| super::cascade_color(color, parent_theme).into())
+                }
+                (None, CssValue::Color(color)) => Some(cx.color(color).into()),
+                _ => return,
+            };
+            let mut sides = style.paint.border_side_colors().unwrap_or(Edges {
+                top: None,
+                right: None,
+                bottom: None,
+                left: None,
+            });
+            *Side::of(property, cx.direction).slot(&mut sides) = color;
+            style.paint.set_border_side_colors(Some(sides));
+        }
         Color => {
             let own = match value {
                 CssValue::Gradient(value) => Some(Rc::new(gradient(value))),

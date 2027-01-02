@@ -18,10 +18,10 @@ use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics, TextSelection};
 use crate::style::{
-    ComputedPart, ComputedText, FontSize, GradientSlot, Part, Style, WritingDirection,
+    ComputedPart, ComputedText, Edges, FontSize, GradientSlot, Part, Style, WritingDirection,
 };
 use crate::text::TextScale;
-use crate::theme::Theme;
+use crate::theme::{ColorValue, Theme};
 use crate::tree::Dirty;
 
 /// The space a measure call offers on one axis, or the intrinsic size it asks
@@ -806,7 +806,8 @@ impl Widget for Panel {
                 brush,
             });
         }
-        if paint.border_color.is_some() {
+        let side_colors = paint.border_side_colors();
+        if paint.border_color.is_some() || side_colors.is_some() {
             let widths = cx.border_widths();
             let sides = [widths.top, widths.right, widths.bottom, widths.left];
             if !sides.iter().any(|side| *side > 0.0) {
@@ -814,7 +815,23 @@ impl Widget for Panel {
             }
             let rect = cx.rect;
             let radius = cx.corner_radii();
-            let Some(brush) = paint.border_brush(rect, cx.theme) else {
+            let brush = paint.border_brush(rect, cx.theme);
+            if let Some(colors) = side_colors.filter(|_| paint.border_dash.is_none()) {
+                let side = |color: Option<ColorValue>| {
+                    color
+                        .map(|color| color.resolve(cx.theme).into())
+                        .or_else(|| brush.clone())
+                };
+                let brushes = Edges {
+                    top: side(colors.top),
+                    right: side(colors.right),
+                    bottom: side(colors.bottom),
+                    left: side(colors.left),
+                };
+                crate::border::push_sides(rect, radius, widths, brushes, out);
+                return;
+            }
+            let Some(brush) = brush else {
                 return;
             };
             if let Some(dash) = &paint.border_dash {
