@@ -23,6 +23,9 @@ pub(super) const SHOWS: &str = "SMUDGE_TEST_SHOWS";
 /// How long anybody may take to do what a test waits for.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// How long an app that may have lost a question gets before it is asked again.
+const KNOCK: Duration = Duration::from_secs(2);
+
 /// How long nothing comes once everything is told.
 const QUIET: Duration = Duration::from_millis(60);
 
@@ -136,6 +139,10 @@ pub(super) struct Desk {
     /// How long nothing comes once everything is told.
     quiet: Duration,
     bus: Connection,
+    /// Asks an app with the known adapter whether it listens yet, and waits only shortly.
+    /// That adapter can lose what it is asked while it starts. The own one must not, so
+    /// nobody asks it in this way.
+    knocks: Option<Connection>,
     /// Tells the session whether accessibility is on.
     switch: Connection,
     says: ChildStdin,
@@ -181,6 +188,11 @@ impl Desk {
                     .build()
             })
             .expect("the bus takes the registry");
+        let knocks = (adapter != "own").then(|| {
+            Builder::address(reached.as_str())
+                .and_then(|bus| bus.method_timeout(KNOCK).build())
+                .expect("the bus takes another reader")
+        });
         let rule = MatchRule::builder()
             .msg_type(message::Type::Signal)
             .path_namespace("/org/a11y/atspi")
@@ -234,6 +246,7 @@ impl Desk {
             objects: Vec::new(),
             signals,
             bus,
+            knocks,
             says,
             answers,
             shows,
@@ -258,6 +271,13 @@ impl Desk {
     /// comes back under another name, so the newest one counts.
     pub(super) fn meet(&mut self) {
         self.await_app();
+        if let Some(knocks) = &self.knocks {
+            let to = Some(self.app.0.as_str());
+            wait_for("an answer", || {
+                let answer = knocks.call_method(to, ROOT, Some(NODE), "GetChildren", &());
+                answer.ok()
+            });
+        }
         wait_for("a window", || {
             if let Some(plug) = self.plugs.try_iter().last() {
                 self.app = plug;
@@ -330,6 +350,13 @@ impl Desk {
             std::fs::read_to_string(task.path().join("comm"))
                 .is_ok_and(|name| name.trim() == "smudge-bus")
         })
+    }
+
+    /// Waits until that thread ended, which it does a moment after the last window went.
+    pub(super) fn await_bus_thread_end(&self) {
+        wait_for("the end of the thread", || {
+            (!self.has_bus_thread()).then_some(())
+        });
     }
 
     /// Ends the bus of assistive technology under everybody.

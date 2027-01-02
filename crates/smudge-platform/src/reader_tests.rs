@@ -246,7 +246,11 @@ fn an_app_outlives_a_panic_in_the_crate_of_the_trees() {
             let errors = desk.errors();
             let said = errors.matches("accessibility failed").count();
             assert_eq!(said, 1, "{first:?}: {errors}");
-            assert_eq!(desk.has_bus_thread(), first != ["close"], "{first:?}");
+            if first == ["close"] {
+                desk.await_bus_thread_end();
+            } else {
+                assert!(desk.has_bus_thread(), "{first:?}");
+            }
         });
     }
 }
