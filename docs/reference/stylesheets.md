@@ -263,7 +263,7 @@ Default, desktop and app sheets can set these properties.
 | `line-height` | Nonnegative number multiplying the font size | Yes |
 | `text-align` | `start`, `center`, `end`, which follow the writing direction. The default stylesheets set `start` on controls: text fields, buttons, tabs, menus, dropdowns, tables, trees, toasts, code views and diff views among them. A text area ignores other values | Yes |
 | `cursor` | `auto`, `default`, `pointer`, `text`, `none`, `col-resize`, `row-resize`, or the edge or corner that a drag resizes, from `n-resize` to `nw-resize`. `auto` leaves it to what is around the element. An element whose code sets a cursor, such as a link, keeps that one | No |
-| `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers | No |
+| `transition` | `none`, `spring(snappy)`, `spring(smooth)`, `spring(bouncy)` or `spring(stiffness damping mass)` with three positive numbers, for everything that moves or for one property that it names. [Several of them stand between commas](#transitions) | No |
 | `fade` | The values of `transition`. [Fades an element in and out](#fade) | No |
 | `fade-transform` | The values of `transform`. [Moves an element while it fades](#fade) | No |
 | `animation-duration` | A time in `s` or `ms`, such as `0.8s` or `800ms`. `0s` stops the motion. [Only for repeated motion](#repeated-motion) | No |
@@ -384,6 +384,22 @@ error.
 Reduced motion goes first. The arc and the stripe stand still and pulse at a
 fixed pace, or do not pulse with `0s`. The caret blinks no faster than it does
 on its own, while a slower blink and `0s` still apply.
+
+#### Transitions
+
+A spring alone moves every property that can move. A spring with the name of a
+property moves that one, and a list gives several of them springs of their own.
+A later part of the list wins, and a property that no part names changes at
+once:
+
+```css
+.card { transition: spring(snappy), opacity spring(smooth), color none; }
+.tab { transition: background-color spring(snappy); }
+```
+
+The properties that can move are `background-color`, `border-color`, `color`,
+`border-radius`, `opacity`, `transform`, `filter` and `backdrop-filter`. `all`
+names all of them. The thumb of a switch slides under the spring of `transform`.
 
 #### Fade
 
@@ -552,4 +568,4 @@ button { backgroun-color: red; padding: 4px; }
 - No `rem`, viewport units, percentage arithmetic,
   inset shadows, `@font-face`, `@supports` or `@layer`. Use
   `border-dash` rather than `border-style: dashed`. Transitions use
-  springs rather than property and duration lists.
+  springs rather than durations.

@@ -294,7 +294,15 @@ pub(super) fn apply(
             style.paint.underline = under;
             style.paint.strikethrough = through;
         }
-        Transition => scalar!(paint.transition, Spring, Some),
+        Transition => match (from, value) {
+            (Some((source, _)), _) => style.paint.copy_transition(&source.paint),
+            (None, CssValue::Spring(spring)) => {
+                style.paint.set_springs(None);
+                style.paint.transition = *spring;
+            }
+            (None, CssValue::Springs(springs)) => style.paint.set_springs(Some(springs.clone())),
+            _ => {}
+        },
         BorderTopWidth
         | BorderRightWidth
         | BorderBottomWidth

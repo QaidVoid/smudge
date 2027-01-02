@@ -153,7 +153,8 @@ impl Widget for SwitchThumb {
         Panel.paint(cx, out);
         let target = cx.rect.x0 - self.track.get();
         let from = self.at.get().unwrap_or(target);
-        let spring = cx.style.paint.transition.filter(|_| !cx.reduced_motion);
+        let spring = cx.style.paint.transform_transition();
+        let spring = spring.filter(|_| !cx.reduced_motion);
         let Some(spring) = spring else {
             self.at.set(Some(target));
             self.spring.set(None);

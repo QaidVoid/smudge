@@ -867,7 +867,7 @@ impl Cascade {
         let sources = self.walk(matched, &inline, active, &mut style, &computed, false);
         style.text.size = colors.text.size;
         style.font_size_in_em = colors.font_size_in_em;
-        style.paint.transition = colors.paint.transition;
+        style.paint.copy_transition(&colors.paint);
         style.text.color = match color {
             Some(ColorValue::Token(token))
                 if theme.scope().contextual_raw && theme.lookup_color(token, false) != target =>

@@ -24,7 +24,7 @@ use crate::animation::{ClipCorners, ClipSource};
 use crate::damage::DamageAccumulator;
 use crate::geometry::{Corners, Rect};
 use crate::paint::PaintOp;
-use crate::style::{FontSize, Part, shown_opacity};
+use crate::style::{FontSize, Moved, Part, shown_opacity};
 use crate::stylesheet::Ink;
 use crate::stylesheet::cascade::Parent;
 use crate::theme::ColorValue;
@@ -84,7 +84,7 @@ impl WidgetTree {
                 .cascade
                 .as_ref()
                 .map_or(Ink::Independent, |cascade| cascade.text_ink(id));
-            if let Some(spring) = node.resolved.paint.transition
+            if let Some(spring) = node.resolved.paint.transition_of(Moved::Text)
                 && let Some(transition) = node.transition.as_deref()
                 && transition
                     .sample_text_color(
@@ -129,7 +129,7 @@ impl WidgetTree {
 
     fn sample_text_transition(&mut self, id: WidgetId) {
         let node = &self.nodes[id];
-        if node.resolved.paint.transition.is_some()
+        if node.resolved.paint.transition_of(Moved::Text).is_some()
             && let Some(transition) = node.transition.as_deref()
             && let Some(color) = node.resolved.text.color
             && self.sample_text(

@@ -610,6 +610,7 @@ impl PatchBuilder {
         let spring = spring.into();
         self.has_spring = spring.is_some();
         self.push(StyleField::Transition, move |style| {
+            style.paint.set_springs(None);
             style.paint.transition = spring;
         })
     }

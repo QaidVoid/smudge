@@ -12,6 +12,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::animation::Spring;
 use crate::brush::{BoxGradient, Brush};
 use crate::filter::Filter;
 use crate::geometry::{Color, Point, Rect};
@@ -626,7 +627,9 @@ impl PropSet {
         copy!(TextLines, paint.underline);
         copy!(TextLines, paint.strikethrough);
         copy!(Opacity, paint.opacity);
-        copy!(Transition, paint.transition);
+        if self.contains(StyleField::Transition) {
+            style.paint.copy_transition(&source.paint);
+        }
         if self.contains(StyleField::Transform) {
             style.paint.set_transform(source.paint.transform());
         }
@@ -1075,8 +1078,9 @@ pub struct PaintProps {
     /// of it, and one that is not a number draws as usual.
     pub opacity: f32,
     /// The spring used for changes to animated paint values. None applies
-    /// changes immediately.
-    pub transition: Option<crate::animation::Spring>,
+    /// changes immediately. A stylesheet can give some of them a spring of
+    /// their own in its place.
+    pub transition: Option<Spring>,
 }
 
 impl PaintProps {
@@ -1251,8 +1255,43 @@ impl PaintProps {
     /// Returns the spring a stylesheet fades the node in and out under with
     /// `fade`, or `None` when it sets none.
     #[doc(hidden)]
-    pub fn fade(&self) -> Option<crate::animation::Spring> {
+    pub fn fade(&self) -> Option<Spring> {
         self.rare.as_ref()?.fade
+    }
+
+    /// Returns the spring that `moved` changes under, or `None` when it changes
+    /// at once.
+    pub(crate) fn transition_of(&self, moved: Moved) -> Option<Spring> {
+        match self.springs() {
+            Some(springs) => springs[moved as usize],
+            None => self.transition,
+        }
+    }
+
+    /// Returns the spring that the transform changes under, or `None` when it
+    /// changes at once. A widget that slides a part of its own, as a switch does
+    /// with its thumb, moves that part under it too.
+    pub fn transform_transition(&self) -> Option<Spring> {
+        self.transition_of(Moved::Transform)
+    }
+
+    pub(crate) fn springs(&self) -> Option<&Springs> {
+        self.rare.as_ref()?.springs.as_deref()
+    }
+
+    /// Gives every property the spring that `springs` has for it.
+    pub(crate) fn set_springs(&mut self, springs: Option<Rc<Springs>>) {
+        if let Some(springs) = springs.as_deref() {
+            self.transition = springs.iter().copied().flatten().next();
+        }
+        if springs.is_some() || self.springs().is_some() {
+            Rc::make_mut(self.rare.get_or_insert_default()).springs = springs;
+        }
+    }
+
+    pub(crate) fn copy_transition(&mut self, source: &PaintProps) {
+        self.transition = source.transition;
+        self.set_springs(source.rare.as_ref().and_then(|rare| rare.springs.clone()));
     }
 
     /// Returns what the pointer looks like over the node when a stylesheet says
@@ -1341,10 +1380,12 @@ pub(crate) struct Rare {
     pub(crate) mark: Option<Rc<MarkPath>>,
     pub(crate) content: Option<Rc<str>>,
     pub(crate) animation_duration: Option<Duration>,
-    pub(crate) fade: Option<crate::animation::Spring>,
+    pub(crate) fade: Option<Spring>,
     /// Where a fade in comes from and a fade out goes to.
     pub(crate) fade_transform: Option<Transform>,
     pub(crate) cursor: Option<crate::window::Cursor>,
+    /// The springs of the single properties, while they differ.
+    pub(crate) springs: Option<Rc<Springs>>,
     /// The colors of single sides of the border.
     pub(crate) border_sides: Option<Edges<Option<ColorValue>>>,
     /// The gradients in the place of the colors, by their [`GradientSlot`].
@@ -1355,6 +1396,36 @@ pub(crate) struct Rare {
     pub(crate) filter: Option<Filter>,
     pub(crate) backdrop_filter: Option<Filter>,
 }
+
+/// What moves under a transition.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Moved {
+    Background,
+    Border,
+    Text,
+    Radius,
+    Opacity,
+    Transform,
+    Filter,
+    Backdrop,
+}
+
+impl Moved {
+    /// Every one with the property that sets it, in the order of [`Springs`].
+    pub(crate) const ALL: [(&str, Moved); 8] = [
+        ("background-color", Moved::Background),
+        ("border-color", Moved::Border),
+        ("color", Moved::Text),
+        ("border-radius", Moved::Radius),
+        ("opacity", Moved::Opacity),
+        ("transform", Moved::Transform),
+        ("filter", Moved::Filter),
+        ("backdrop-filter", Moved::Backdrop),
+    ];
+}
+
+/// The spring of each of [`Moved::ALL`], or `None` for what changes at once.
+pub(crate) type Springs = [Option<Spring>; Moved::ALL.len()];
 
 /// What a gradient of a style paints.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

@@ -9,7 +9,7 @@ use crate::box_gradient::Line;
 use crate::inspect::{CustomProperty, NodeStyles, StyleDeclaration, StyleRule, StyleSource};
 use crate::path::{LineCap, LineJoin};
 use crate::style::{
-    GradientSlot, Length, PaintProps, PropSet, Style, StyleField, WritingDirection,
+    GradientSlot, Length, Moved, PaintProps, PropSet, Style, StyleField, WritingDirection,
 };
 use crate::stylesheet::property::{BORDER_COLORS, PROPERTY_NAMES, invalid_at_computed_value};
 use crate::stylesheet::selector::Compound;
@@ -459,7 +459,19 @@ impl Priority {
             .to_owned()
         );
         field!(Opacity, Opacity, paint.opacity.to_string());
-        field!(Transition, Transition, format!("{:?}", paint.transition));
+        field!(
+            Transition,
+            Transition,
+            match paint.springs() {
+                None => format!("{:?}", paint.transition),
+                Some(springs) => Moved::ALL
+                    .iter()
+                    .zip(springs)
+                    .map(|((name, _), spring)| format!("{name} {spring:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            }
+        );
         field!(Transform, Transform, format!("{:?}", paint.transform()));
         field!(Filter, Filter, format!("{:?}", paint.filter()));
         field!(

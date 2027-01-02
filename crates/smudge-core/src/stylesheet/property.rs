@@ -3,8 +3,9 @@ use std::rc::Rc;
 use crate::animation::Spring;
 use crate::path::{LineCap, LineJoin};
 use crate::style::{
-    Align, Direction, Display as LayoutDisplay, FontFamily as CssFamily, Justify,
-    Overflow as LayoutOverflow, Position as LayoutPosition, Track, TrackSize, WritingDirection,
+    Align, Direction, Display as LayoutDisplay, FontFamily as CssFamily, Justify, Moved,
+    Overflow as LayoutOverflow, Position as LayoutPosition, Springs, Track, TrackSize,
+    WritingDirection,
 };
 
 use super::path_data;
@@ -213,6 +214,8 @@ pub(crate) enum CssValue {
     Text(Rc<str>),
     Shadows(Rc<[CssShadow]>),
     Spring(Option<Spring>),
+    /// A spring for each property that moves.
+    Springs(Rc<Springs>),
     Duration(std::time::Duration),
     Transform(Option<Rc<crate::transform::Transform>>),
     Origin(crate::geometry::Point),
@@ -854,9 +857,44 @@ fn content(input: &str) -> Result<CssValue, &'static str> {
     Ok(CssValue::Text(text.into()))
 }
 
-fn spring(input: &str) -> Result<CssValue, &'static str> {
+/// Parses springs separated by commas, each for the property it names or for
+/// all of them. A later one wins.
+fn transition(input: &str) -> Result<CssValue, String> {
+    let mut springs = Springs::default();
+    for part in comma_values(input)? {
+        let (mut value, mut name) = (None, None);
+        for item in space_values(part)? {
+            let doubled = if function(item).is_some() || item.eq_ignore_ascii_case("none") {
+                value.replace(spring(item)?).is_some()
+            } else {
+                name.replace(item).is_some()
+            };
+            if doubled {
+                return Err("expected one property and one spring between two commas".into());
+            }
+        }
+        let value = value.ok_or("expected none or spring(...)")?;
+        match name.filter(|name| !name.eq_ignore_ascii_case("all")) {
+            None => springs = [value; Moved::ALL.len()],
+            Some(name) if name.eq_ignore_ascii_case("background") => {
+                springs[Moved::Background as usize] = value;
+            }
+            Some(name) => {
+                let moved = keyword(name, &Moved::ALL, "expected a property that moves")?;
+                springs[moved as usize] = value;
+            }
+        }
+    }
+    Ok(if springs.iter().all(|spring| *spring == springs[0]) {
+        CssValue::Spring(springs[0])
+    } else {
+        CssValue::Springs(Rc::new(springs))
+    })
+}
+
+fn spring(input: &str) -> Result<Option<Spring>, &'static str> {
     if input.eq_ignore_ascii_case("none") {
-        return Ok(CssValue::Spring(None));
+        return Ok(None);
     }
     let Some((_, contents)) =
         function(input).filter(|(name, _)| name.eq_ignore_ascii_case("spring"))
@@ -887,7 +925,7 @@ fn spring(input: &str) -> Result<CssValue, &'static str> {
             mass,
         }
     };
-    Ok(CssValue::Spring(Some(value)))
+    Ok(Some(value))
 }
 
 fn duration(input: &str) -> Result<CssValue, &'static str> {
@@ -1121,7 +1159,8 @@ fn parse_non_global(prop: &Property, input: &str) -> Result<Values, String> {
             }
             V::Number(value)
         }
-        Transition | Fade => spring(input)?,
+        Transition => transition(input)?,
+        Fade => V::Spring(spring(input)?),
         AnimationDuration => duration(input)?,
         Transform | FadeTransform => V::Transform(transform(input)?),
         TransformOrigin => V::Origin(origin(input)?),

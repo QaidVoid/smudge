@@ -28,7 +28,7 @@ use web_time::Instant;
 
 use crate::filter::Filter;
 use crate::geometry::{Color, Corners};
-use crate::style::{Edges, Style, WritingDirection};
+use crate::style::{Edges, Moved, Style, WritingDirection};
 use crate::stylesheet::Ink;
 use crate::theme::{ColorValue, RadiusValue, Theme};
 use crate::transform::Transform;
@@ -564,7 +564,10 @@ impl Transition {
         let active = paint.transition.is_some();
         let spring = paint.transition.unwrap_or(self.spring);
         self.spring = spring;
-        let jump = jump || !active;
+        let under = |moved| {
+            let own = paint.transition_of(moved);
+            (own.unwrap_or(spring), jump || own.is_none())
+        };
         let target = |value: Option<ColorValue>| {
             value.map(|value| match value {
                 ColorValue::Literal(color) => color,
@@ -574,44 +577,51 @@ impl Transition {
         let independent = TextPaint::default();
         let current = self.text_paint.as_deref().unwrap_or(&independent);
         let previous = self.painted.as_deref().unwrap_or(&independent);
+        let (background_spring, background_jumps) = under(Moved::Background);
+        let (border_spring, border_jumps) = under(Moved::Border);
         let (background, moving_background) = self.background.linked(
             target(paint.background),
-            spring,
+            background_spring,
             now,
-            jump || join_background,
+            background_jumps || join_background,
             &current.background,
             &previous.background,
         );
         let (border, moving_border) = self.border.linked(
             target(paint.border_color),
-            spring,
+            border_spring,
             now,
-            jump || join_border,
+            border_jumps || join_border,
             &current.border,
             &previous.border,
         );
         self.painted.clone_from(&self.text_paint);
+        let (radius_spring, radius_jumps) = under(Moved::Radius);
         let (corners, radius_settled) = Self::sample_radius(
             &mut self.radius,
             radius_target(resolved, theme, direction, active),
             now,
-            jump,
-            spring,
+            radius_jumps,
+            radius_spring,
         );
-        let moving_turn = self.update_turn(paint.transform(), now, jump, spring);
+        let (turn_spring, turn_jumps) = under(Moved::Transform);
+        let moving_turn = self.update_turn(paint.transform(), now, turn_jumps, turn_spring);
         let is_new = self.opacity.is_none();
         let mut moving_filter = false;
-        for (motion, target) in [
-            (&mut self.filter, paint.filter()),
-            (&mut self.behind, paint.backdrop_filter()),
+        for (motion, target, moved) in [
+            (&mut self.filter, paint.filter(), Moved::Filter),
+            (&mut self.behind, paint.backdrop_filter(), Moved::Backdrop),
         ] {
-            moving_filter |= move_filter(motion, target, is_new, now, jump, spring);
+            let (spring, jumps) = under(moved);
+            moving_filter |= move_filter(motion, target, is_new, now, jumps, spring);
         }
+        let (opacity_spring, opacity_jumps) = under(Moved::Opacity);
         let opacity_target = [f64::from(crate::style::shown_opacity(paint.opacity))];
         let opacity = self
             .opacity
-            .get_or_insert_with(|| Motion::rest(spring, opacity_target, now, VALUE));
-        let ([shown_opacity], _, opacity_settled) = opacity.step(opacity_target, now, jump, spring);
+            .get_or_insert_with(|| Motion::rest(opacity_spring, opacity_target, now, VALUE));
+        let ([shown_opacity], _, opacity_settled) =
+            opacity.step(opacity_target, now, opacity_jumps, opacity_spring);
 
         if active {
             self.animated.clone_from(resolved);
@@ -621,7 +631,14 @@ impl Transition {
             [sides.top, sides.right, sides.bottom, sides.left]
                 .map(|own| target(own.or(paint.border_color)))
         });
-        let moving_sides = self.update_sides(sides, whole, border, now, jump || is_new, spring);
+        let moving_sides = self.update_sides(
+            sides,
+            whole,
+            border,
+            now,
+            border_jumps || is_new,
+            border_spring,
+        );
         let moving_text = self.update_text(resolved, theme, now, jump || join_text);
         let animated = &mut self.animated.paint;
         animated.background = background.map(ColorValue::Literal);
@@ -793,12 +810,13 @@ impl Transition {
         now: Instant,
     ) -> (Corners, bool) {
         let mut radius = self.radius;
+        let spring = style.paint.transition_of(Moved::Radius);
         Self::sample_radius(
             &mut radius,
             radius_target(style, theme, direction, false),
             now,
-            false,
-            style.paint.transition.unwrap_or(self.spring),
+            spring.is_none(),
+            spring.unwrap_or(self.spring),
         )
     }
 
@@ -825,7 +843,7 @@ impl Transition {
             .sampled_text
             .as_ref()
             .map_or(&Ink::Independent, |paint| &paint.text);
-        let spring = resolved.paint.transition;
+        let spring = resolved.paint.transition_of(Moved::Text);
         let (text, moving) = self.text.linked(
             goal,
             spring.unwrap_or(self.spring),

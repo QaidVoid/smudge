@@ -32,8 +32,8 @@ use crate::semantics::{
 };
 use crate::style::Length;
 use crate::style::{
-    ComputedText, Direction, Display, Edges, FontSize, LayoutProps, PaintProps, Position, PropSet,
-    Style, StyleField, WritingDirection,
+    ComputedText, Direction, Display, Edges, FontSize, LayoutProps, Moved, PaintProps, Position,
+    PropSet, Style, StyleField, WritingDirection,
 };
 use crate::text::TextScale;
 use crate::theme::{ColorScheme, Theme};
@@ -3238,7 +3238,7 @@ impl WidgetTree {
         target: Color,
         ink: &crate::stylesheet::Ink,
     ) -> Color {
-        if let Some(spring) = style.paint.transition
+        if let Some(spring) = style.paint.transition_of(Moved::Text)
             && style.text.color.is_some()
             && let Some(transition) = self.nodes[id].transition.as_ref()
         {
