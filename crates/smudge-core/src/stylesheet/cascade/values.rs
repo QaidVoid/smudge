@@ -444,7 +444,7 @@ pub(super) fn apply(
         }
         BoxShadow => {
             if let Some((source, _)) = from {
-                style.paint.shadows = source.paint.shadows.as_ref().map(|layers| {
+                let inherited = |layers: &Rc<[Shadow]>| {
                     if layers
                         .iter()
                         .all(|layer| matches!(layer.color, ColorValue::Literal(_)))
@@ -461,24 +461,30 @@ pub(super) fn apply(
                             ..*layer
                         })
                         .collect()
-                });
+                };
+                style.paint.shadows = source.paint.shadows.as_ref().map(inherited);
+                let inner = source.paint.inner_shadows().map(inherited);
+                style.paint.set_inner_shadows(inner);
             } else if let CssValue::Shadows(shadows) = value {
-                let layers = shadows
-                    .iter()
-                    .map(|shadow| {
-                        Some(Shadow {
-                            offset: Point {
-                                x: pixels(shadow.x)?,
-                                y: pixels(shadow.y)?,
-                            },
-                            blur: pixels(shadow.blur)?,
-                            spread: pixels(shadow.spread)?,
-                            color: ColorValue::Literal(cx.color(&shadow.color)),
+                let layers = |inset: bool| {
+                    let layers = shadows.iter().filter(|shadow| shadow.inset == inset);
+                    layers
+                        .map(|shadow| {
+                            Some(Shadow {
+                                offset: Point {
+                                    x: pixels(shadow.x)?,
+                                    y: pixels(shadow.y)?,
+                                },
+                                blur: pixels(shadow.blur)?,
+                                spread: pixels(shadow.spread)?,
+                                color: ColorValue::Literal(cx.color(&shadow.color)),
+                            })
                         })
-                    })
-                    .collect::<Option<Rc<[_]>>>();
-                if let Some(layers) = layers {
-                    style.paint.shadows = (!layers.is_empty()).then_some(layers);
+                        .collect::<Option<Rc<[_]>>>()
+                };
+                if let Some((outer, inner)) = layers(false).zip(layers(true)) {
+                    style.paint.shadows = (!outer.is_empty()).then_some(outer);
+                    style.paint.set_inner_shadows(Some(inner));
                 }
             }
         }

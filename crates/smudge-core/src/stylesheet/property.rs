@@ -183,6 +183,7 @@ properties! {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CssShadow {
+    pub(crate) inset: bool,
     pub(crate) x: CssLength,
     pub(crate) y: CssLength,
     pub(crate) blur: CssLength,
@@ -604,15 +605,23 @@ fn shadows(input: &str) -> Result<CssValue, String> {
             let mut lengths = Vec::new();
             let mut color = None;
             let mut trailing_color = false;
+            let mut inset = false;
             for item in space_values(part)? {
                 if item.eq_ignore_ascii_case("inset") {
-                    return Err("inset shadows are not supported".into());
+                    if std::mem::replace(&mut inset, true) {
+                        return Err("duplicate inset".into());
+                    }
+                    trailing_color = !lengths.is_empty();
+                    continue;
                 }
                 if numeric_prefix(item).is_some()
                     || function(item).is_some_and(|(name, _)| name.eq_ignore_ascii_case("calc"))
                 {
                     if trailing_color {
-                        return Err("place the shadow color before or after all the lengths".into());
+                        return Err(
+                            "place the shadow color and inset before or after all the lengths"
+                                .into(),
+                        );
                     }
                     lengths.push(length(item, false, false, lengths.len() != 2)?);
                 } else {
@@ -630,6 +639,7 @@ fn shadows(input: &str) -> Result<CssValue, String> {
                 _ => return Err("a shadow needs two offsets and optional blur and spread".into()),
             };
             Ok(CssShadow {
+                inset,
                 x,
                 y,
                 blur,

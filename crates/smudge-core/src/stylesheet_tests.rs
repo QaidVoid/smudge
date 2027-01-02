@@ -163,7 +163,7 @@ panel {
   color: hsl(blue);
   display: none;
   direction: rtl;
-  box-shadow: inset 1px 2px 0 red;
+  box-shadow: inset 1px 2px 0 inset;
   border-style: dashed;
   inset: calc(2% + 1px);
   opacity: .5 !incorrect;

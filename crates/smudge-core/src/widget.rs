@@ -18,11 +18,13 @@ use crate::paint::{External, ExternalId, ExternalTable, PaintOp};
 use crate::path::{Dash, Path, PathPaint, Stroke};
 use crate::semantics::{Role, Semantics, TextSelection};
 use crate::style::{
-    ComputedPart, ComputedText, Edges, FontSize, GradientSlot, Part, Style, WritingDirection,
+    ComputedPart, ComputedText, Edges, FontSize, GradientSlot, Part, Shadow, Style,
+    WritingDirection,
 };
 use crate::text::TextScale;
 use crate::theme::{ColorValue, Theme};
 use crate::tree::Dirty;
+use crate::tree::paint_pass::inner_radii;
 
 /// The space a measure call offers on one axis, or the intrinsic size it asks
 /// for instead.
@@ -806,6 +808,9 @@ impl Widget for Panel {
                 brush,
             });
         }
+        if let Some(layers) = paint.inner_shadows() {
+            push_inner_shadows(cx, layers, out);
+        }
         let side_colors = paint.border_side_colors();
         if paint.border_color.is_some() || side_colors.is_some() {
             let widths = cx.border_widths();
@@ -857,6 +862,49 @@ impl Widget for Panel {
                 });
             }
         }
+    }
+}
+
+fn push_inner_shadows(cx: &PaintCx<'_>, layers: &[Shadow], out: &mut Vec<PaintOp>) {
+    let widths = cx.border_widths();
+    let rect = Rect::new(
+        cx.rect.x0 + widths.left,
+        cx.rect.y0 + widths.top,
+        cx.rect.x1 - widths.right,
+        cx.rect.y1 - widths.bottom,
+    );
+    if rect.is_empty() {
+        return;
+    }
+    let radius = inner_radii(cx.corner_radii(), cx.rect, rect);
+    let largest = radius
+        .top_left
+        .max(radius.top_right)
+        .max(radius.bottom_right)
+        .max(radius.bottom_left);
+    for layer in layers {
+        if !layer.offset.x.is_finite() || !layer.offset.y.is_finite() {
+            continue;
+        }
+        let spread = if layer.spread.is_finite() {
+            layer.spread
+        } else {
+            0.0
+        };
+        let free = rect.translated(layer.offset);
+        out.push(PaintOp::InnerShadow {
+            rect,
+            radius,
+            hole: Rect::new(
+                free.x0 + spread,
+                free.y0 + spread,
+                free.x1 - spread,
+                free.y1 - spread,
+            ),
+            hole_radius: (largest - spread).max(0.0),
+            blur: layer.blur,
+            color: layer.color.resolve(cx.theme),
+        });
     }
 }
 

@@ -18,11 +18,12 @@ use smudge_core::style::Edges;
 use smudge_core::transform::Affine;
 
 use crate::draw::{
-    Canvas, GlyphMasks, GlyphPlacement, ShadowShape, Shape, blend_image, premultiply,
+    Canvas, GlyphMasks, GlyphPlacement, ShadowShape, Shape, blend_image, deviation, premultiply,
     sample_bilinear,
 };
 use crate::glyph_cache::{self, Pixels};
 use crate::gradients::PlacedShade;
+use crate::inset::SoftHole;
 use crate::renderer::ShownGlow;
 
 /// A transform as the operations inside of it are drawn.
@@ -301,6 +302,18 @@ impl Canvas<'_> {
                 blur,
                 color,
             } => self.shadow_turned(area, offset.rect(rect), (radius, blur), color, &turn),
+            PaintOp::InnerShadow {
+                rect,
+                radius,
+                hole,
+                hole_radius,
+                blur,
+                color,
+            } => {
+                let outer = (offset.rect(rect), radius);
+                let hole = (offset.rect(hole), Corners::all(hole_radius));
+                self.inner_shadow_turned(area, outer, hole, blur, color, &turn);
+            }
             PaintOp::StrokeRect {
                 rect,
                 radius,
@@ -433,6 +446,41 @@ impl Canvas<'_> {
         self.sheet().blend(area, None, &|x, y| {
             let (x, y) = outer.row(y).at(x);
             let part = shadow.coverage((x - width * 0.5).abs(), (y - height * 0.5).abs());
+            (color, (part * 255.0 + 0.5) as u32)
+        });
+    }
+
+    fn inner_shadow_turned(
+        &mut self,
+        area: PixelRect,
+        (rect, radius): (Rect, Corners),
+        (hole, hole_radius): (Rect, Corners),
+        blur: f32,
+        color: Color,
+        turn: &Turn,
+    ) {
+        let Some(outer) = TurnedShape::new(rect, radius, turn) else {
+            return;
+        };
+        let hole = Shape::new(hole, hole_radius, 1.0);
+        let deviation = deviation(blur);
+        let soft = hole.as_ref().filter(|_| deviation > 0.0);
+        let soft = soft.map(|hole| SoftHole::new(hole, deviation));
+        let sharp = hole.filter(|_| soft.is_none());
+        let sharp = sharp.map(|hole| TurnedShape::of(hole, turn));
+        let color = opaque(color);
+        self.sheet().blend(area, None, &|x, y| {
+            let row = outer.row(y);
+            let mut part = row.coverage(x);
+            if part <= 0.0 {
+                return (color, 0);
+            }
+            if let Some(soft) = &soft {
+                let (across, down) = row.at(x);
+                part *= soft.left(outer.shape.x0 + across, outer.shape.y0 + down);
+            } else if let Some(sharp) = &sharp {
+                part *= 1.0 - sharp.row(y).coverage(x);
+            }
             (color, (part * 255.0 + 0.5) as u32)
         });
     }

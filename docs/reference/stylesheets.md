@@ -239,7 +239,7 @@ Default, desktop and app sheets can set these properties.
 | `border-radius` | One to four lengths | No |
 | `border-top-left-radius`, `border-top-right-radius`, `border-bottom-right-radius`, `border-bottom-left-radius` | Length | No |
 | `border-start-start-radius`, `border-start-end-radius`, `border-end-end-radius`, `border-end-start-radius` | Length for a corner in reading order. The first word names the top or the bottom, the second one where a line of text starts or ends | No |
-| `box-shadow` | `none` or comma-separated outer shadows. Each has signed x and y offsets, optional blur length, then optional signed spread. A color may precede or follow all lengths and defaults to `currentColor` | No |
+| `box-shadow` | `none` or comma-separated shadows. Each has signed x and y offsets, optional blur length, then optional signed spread. A color may precede or follow all lengths and defaults to `currentColor`. `inset` before or after them puts the shadow inside the border, over the background and under the content | No |
 | `opacity` | Number clamped to 0 through 1 for the subtree | No |
 | `transform` | `none`, or `translate(x, y)`, `rotate(angle)`, `skew(x, y)` and `scale(x, y)`, each at most once and in this order. [Turns an element](#transform) | No |
 | `transform-origin` | `left`, `center`, `right`, `top`, `bottom` or percentages from the top left corner, one or two of them. Without it, the center | No |
@@ -566,6 +566,6 @@ button { backgroun-color: red; padding: 4px; }
   `in oklab` is an error. So are ellipses, `closest-side` and the like,
   a place without a color and `repeating-conic-gradient()`.
 - No `rem`, viewport units, percentage arithmetic,
-  inset shadows, `@font-face`, `@supports` or `@layer`. Use
-  `border-dash` rather than `border-style: dashed`. Transitions use
-  springs rather than durations.
+  `@font-face`, `@supports` or `@layer`. Use `border-dash` rather than
+  `border-style: dashed`. Transitions use springs rather than durations.
+- The first layer of a `box-shadow` is the lowest one.

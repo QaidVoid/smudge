@@ -428,7 +428,7 @@ jobs:
           wasm-bindgen --target web --out-dir "$out" target/wasm32-unknown-unknown/release/examples/web_boxes.wasm
           "$out/$dist/bin/wasm-opt" --all-features -Oz --reorder-functions-by-name "$out/web_boxes_bg.wasm" -o "$out/web_boxes.opt.wasm"
           bytes=$(gzip -n -9 -c "$out/web_boxes.opt.wasm" | wc -c)
-          budget=2480000
+          budget=2500000
           echo "web_boxes: $bytes gzip bytes (budget: $budget)"
           if (( bytes > budget )); then
             echo '::error::The web example exceeds the gzip size budget.'

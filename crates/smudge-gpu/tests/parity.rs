@@ -71,6 +71,34 @@ struct Tolerance {
 /// values, rounded up.
 const TOLERANCES: &[Tolerance] = &[
     Tolerance {
+        scene: "inner shadows",
+        scale: 1.0,
+        mean: 0.301,
+        max: 81,
+        over_eight: 0.0117,
+    },
+    Tolerance {
+        scene: "inner shadows",
+        scale: 2.0,
+        mean: 0.199,
+        max: 86,
+        over_eight: 0.0055,
+    },
+    Tolerance {
+        scene: "turned inner shadows",
+        scale: 1.0,
+        mean: 0.729,
+        max: 95,
+        over_eight: 0.0261,
+    },
+    Tolerance {
+        scene: "turned inner shadows",
+        scale: 2.0,
+        mean: 0.420,
+        max: 150,
+        over_eight: 0.0132,
+    },
+    Tolerance {
         scene: "plain rects",
         scale: 1.0,
         mean: 0.0,
@@ -2329,6 +2357,50 @@ fn rounded_rects() -> Element<Panel> {
         )
 }
 
+/// Shadows inside of a card with a border, a pill and a box with corners of its
+/// own: blurred, sharp, spread, layered and around a hole that is gone.
+fn inner_shadows() -> Element<Panel> {
+    let layer =
+        |x, y, blur, spread, color| Shadow::new(Point { x, y }, blur, color).with_spread(spread);
+    let dark = Color::rgba(35, 50, 90, 180);
+    panel()
+        .child(at(0.0, 0.0, 200.0, 150.0).background(Color::rgb(235, 239, 245)))
+        .child(
+            at(12.25, 10.5, 80.5, 50.0)
+                .corner_radius(9.0)
+                .border(2.0)
+                .border_color(Color::rgb(120, 70, 30))
+                .background(Color::rgb(250, 220, 170))
+                .inner_shadows(Rc::<[Shadow]>::from([
+                    layer(0.0, 4.0, 10.0, 0.0, dark),
+                    layer(0.0, -1.0, 0.0, 0.0, Color::rgba(255, 255, 255, 200)),
+                ])),
+        )
+        .child(
+            at(108.0, 14.0, 78.0, 30.0)
+                .corner_radius(40.0)
+                .background(Color::rgb(215, 195, 235))
+                .inner_shadows(Rc::<[Shadow]>::from([layer(3.0, 3.0, 6.0, 1.0, dark)])),
+        )
+        .child(
+            at(14.0, 80.5, 90.0, 52.25)
+                .corner_radii(Corners {
+                    top_left: 20.0,
+                    top_right: 0.0,
+                    bottom_right: 11.0,
+                    bottom_left: 4.0,
+                })
+                .background(Color::rgb(190, 230, 190))
+                .inner_shadows(Rc::<[Shadow]>::from([layer(0.0, 0.0, 14.0, 4.0, dark)])),
+        )
+        .child(
+            at(124.5, 84.0, 50.0, 40.0)
+                .corner_radius(6.0)
+                .background(Color::rgb(180, 220, 235))
+                .inner_shadows(Rc::<[Shadow]>::from([layer(0.0, 0.0, 3.0, 30.0, dark)])),
+        )
+}
+
 /// Soft square, rounded and pill shadows, layered with opposing offsets and
 /// spreads, plus an unblurred shadow and a fractional child clipped by its
 /// offset parent.
@@ -2896,6 +2968,7 @@ fn scenes() -> &'static [Scene] {
         ("plain rects", plain_rects),
         ("rounded rects", rounded_rects),
         ("shadows", shadows),
+        ("inner shadows", inner_shadows),
         ("borders", borders),
         ("border sides", border_sides),
         ("corner radii", corner_radii),
@@ -2920,6 +2993,7 @@ fn scenes() -> &'static [Scene] {
         ("gradients in text", gradients_in_text),
         ("turned borders", || turned(borders())),
         ("turned shadows", || turned(shadows())),
+        ("turned inner shadows", || turned(inner_shadows())),
         ("turned rounded clips", || turned(rounded_clips())),
         ("turned groups", || turned(groups())),
         ("turned images", || turned(images())),

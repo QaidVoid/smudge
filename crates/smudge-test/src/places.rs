@@ -69,6 +69,10 @@ fn moved(op: &PaintOp, by: Point) -> PaintOp {
         | PaintOp::StrokeSides { rect, .. }
         | PaintOp::Image { rect, .. }
         | PaintOp::External { rect, .. } => *rect = rect.translated(by),
+        PaintOp::InnerShadow { rect, hole, .. } => {
+            *rect = rect.translated(by);
+            *hole = hole.translated(by);
+        }
         PaintOp::Glyphs { origin, .. } => {
             origin.x += by.x;
             origin.y += by.y;

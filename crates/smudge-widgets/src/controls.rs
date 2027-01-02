@@ -183,6 +183,10 @@ impl Widget for SwitchThumb {
                     *brush = brush.translated(by);
                 }
                 PaintOp::Shadow { rect, .. } => *rect = rect.translated(by),
+                PaintOp::InnerShadow { rect, hole, .. } => {
+                    *rect = rect.translated(by);
+                    *hole = hole.translated(by);
+                }
                 PaintOp::Path(path) => {
                     *path = Arc::new(PathPaint::clone(path).translated(by));
                 }

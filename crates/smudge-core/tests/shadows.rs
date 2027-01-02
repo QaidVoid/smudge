@@ -1,4 +1,4 @@
-//! Outer shadows through the public frame pipeline, without a renderer.
+//! Outer and inner shadows through the public frame pipeline, without a renderer.
 
 use smudge_core::stylesheet::Stylesheet;
 use std::rc::Rc;
@@ -317,5 +317,84 @@ fn custom_widgets_receive_shadows_beneath_their_own_paint() {
                 brush: Color::WHITE.into()
             },
         ]
+    );
+}
+
+/// A tile of 40 by 30 pixels at 40 pixels from the corner, with a red border of
+/// two pixels over a white fill, under `css`.
+fn tile(css: &str, code: Option<Rc<[Shadow]>>) -> Vec<PaintOp> {
+    let mut app = App::new(config(), move || {
+        let tile = panel()
+            .class("tile")
+            .width(px(40.0))
+            .height(px(30.0))
+            .corner_radius(6.0)
+            .background(Color::WHITE)
+            .border(2.0)
+            .border_color(Color::rgb(255, 0, 0));
+        panel().padding(px(40.0)).child(match code.clone() {
+            Some(layers) => tile.inner_shadows(layers),
+            None => tile,
+        })
+    });
+    let sheet = Stylesheet::parse("tile.css", css);
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
+    app.add_stylesheet(sheet);
+    operations(&mut app)
+}
+
+#[test]
+fn an_inset_layer_lies_between_the_fill_and_the_border_inside_of_it() {
+    let inner = PaintOp::InnerShadow {
+        rect: Rect::new(42.0, 42.0, 78.0, 68.0),
+        radius: Corners::all(4.0),
+        hole: Rect::new(44.0, 46.0, 78.0, 70.0),
+        hole_radius: 3.0,
+        blur: 5.0,
+        color: Color::BLACK,
+    };
+    for css in [
+        ".tile { box-shadow: inset 1px 3px 5px 1px black; }",
+        ".tile { box-shadow: black 1px 3px 5px 1px INSET, 0 1px 2px blue; }",
+        ".tile { box-shadow: inset black 1px 3px 5px 1px; }",
+    ] {
+        let ops = tile(css, None);
+        let fill = ops
+            .iter()
+            .position(|op| matches!(op, PaintOp::FillRect { .. }))
+            .expect("the fill");
+        assert_eq!(ops[fill + 1], inner, "{css}");
+        assert!(matches!(ops[fill + 2], PaintOp::StrokeRect { .. }));
+        let outer = ops[..fill]
+            .iter()
+            .filter(|op| matches!(op, PaintOp::Shadow { .. }))
+            .count();
+        assert_eq!(outer, usize::from(css.contains("blue")), "{css}");
+    }
+}
+
+#[test]
+fn inner_shadows_in_code_take_the_place_of_a_sheet() {
+    let layer = Shadow::new(Point { x: 0.0, y: 2.0 }, 4.0, Color::BLACK);
+    let ops = tile(
+        ".tile { box-shadow: inset 0 0 9px red, 0 0 9px red; }",
+        Some(Rc::from([layer])),
+    );
+    let blurs: Vec<f32> = ops
+        .iter()
+        .filter_map(|op| match op {
+            PaintOp::InnerShadow { blur, .. } | PaintOp::Shadow { blur, .. } => Some(*blur),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(blurs, [4.0]);
+    let none = tile(
+        ".tile { box-shadow: inset 0 0 9px red; box-shadow: none; }",
+        None,
+    );
+    assert!(
+        !none
+            .iter()
+            .any(|op| matches!(op, PaintOp::InnerShadow { .. }))
     );
 }

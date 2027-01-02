@@ -213,6 +213,24 @@ pub enum PaintOp {
         /// Straight-alpha sRGB shadow color.
         color: Color,
     },
+    /// A Gaussian-blurred shadow that the edge of a rounded rectangle casts
+    /// into it. It covers all of `rect` but a blurred `hole`.
+    InnerShadow {
+        /// The area the shadow lies in, which it never leaves.
+        rect: Rect,
+        /// Corner radii of that area.
+        radius: Corners,
+        /// The rectangle that stays free before blur, with offset and spread
+        /// already applied. An empty one leaves the whole area covered.
+        hole: Rect,
+        /// The corner radius of the hole, clamped to zero and half its shorter
+        /// side.
+        hole_radius: f32,
+        /// The blur radius in logical pixels, as in [`PaintOp::Shadow`].
+        blur: f32,
+        /// Straight-alpha sRGB shadow color.
+        color: Color,
+    },
     /// A border drawn inside `rect`, so it never extends past the rectangle.
     StrokeRect {
         /// Outer edge of the border.
@@ -488,7 +506,8 @@ impl PaintOp {
         match self {
             PaintOp::FillRect { rect, .. }
             | PaintOp::StrokeRect { rect, .. }
-            | PaintOp::StrokeSides { rect, .. } => *rect,
+            | PaintOp::StrokeSides { rect, .. }
+            | PaintOp::InnerShadow { rect, .. } => *rect,
             PaintOp::Shadow { rect, blur, .. } => {
                 if rect.is_empty() {
                     return Rect::default();

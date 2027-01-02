@@ -884,6 +884,7 @@ pub(crate) enum Prop {
     Hidden,
     Background,
     Shadows,
+    InnerShadows,
     BorderColor,
     BorderDash,
     StrokeCap,
@@ -942,7 +943,7 @@ impl Prop {
             Self::GridRows => StyleField::GridRows,
             Self::ColumnSpan => StyleField::ColumnSpan,
             Self::RowSpan => StyleField::RowSpan,
-            Self::Shadows => StyleField::Shadows,
+            Self::Shadows | Self::InnerShadows => StyleField::Shadows,
             Self::Background => StyleField::Background,
             Self::BorderColor => StyleField::BorderColor,
             Self::BorderDash => StyleField::BorderDash,
@@ -2760,6 +2761,35 @@ impl<W: Widget> Element<W> {
     pub fn shadows(self, layers: impl Into<Value<Rc<[Shadow]>>>) -> Self {
         self.paint_value(Prop::Shadows, layers, |paint, layers| {
             paint.shadows = (!layers.is_empty()).then_some(layers)
+        })
+    }
+
+    /// Paints shadows that the edge of the node casts into it, as into a well or
+    /// a pressed button, in order with the first layer lowest. They lie over the
+    /// fill and under the border and the content, and never leave the area
+    /// inside of the border.
+    ///
+    /// The offset moves the free area, so a shadow with a positive `y` falls
+    /// from the upper edge. Spread makes the free area smaller before blur, and
+    /// with it its corner radius. Changing layers repaints without layout. In a
+    /// stylesheet these are the `inset` layers of `box-shadow`, and a shadow set
+    /// in code takes the place of both kinds.
+    ///
+    /// ```
+    /// use std::rc::Rc;
+    /// use smudge_core::geometry::{Color, Point};
+    /// use smudge_core::style::Shadow;
+    /// use smudge_core::widget::panel;
+    ///
+    /// let well = panel().inner_shadows(Rc::<[Shadow]>::from([Shadow::new(
+    ///     Point { x: 0.0, y: 2.0 },
+    ///     6.0,
+    ///     Color::rgba(0, 0, 0, 90),
+    /// )]));
+    /// ```
+    pub fn inner_shadows(self, layers: impl Into<Value<Rc<[Shadow]>>>) -> Self {
+        self.paint_value(Prop::InnerShadows, layers, |paint, layers| {
+            paint.set_inner_shadows(Some(layers))
         })
     }
 

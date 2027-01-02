@@ -838,7 +838,7 @@ impl WidgetTree {
 ///
 /// `rect` is the node's rectangle and `inside` the rectangle inside its
 /// border, so their difference is the border on each side.
-pub(super) fn inner_radii(outer: Corners, rect: Rect, inside: Rect) -> Corners {
+pub(crate) fn inner_radii(outer: Corners, rect: Rect, inside: Rect) -> Corners {
     let (left, top) = (inside.x0 - rect.x0, inside.y0 - rect.y0);
     let (right, bottom) = (rect.x1 - inside.x1, rect.y1 - inside.y1);
     let shrink = |radius: f32, across: f32, down: f32| {

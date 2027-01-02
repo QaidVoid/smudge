@@ -594,6 +594,31 @@ fn encode_op(encoder: &mut Encoder, externals: &ExternalTable, op: &PaintOp) {
             blur,
             color,
         } => shadow(scene, (transform, half), rect, radius, blur, color),
+        PaintOp::InnerShadow {
+            rect,
+            radius,
+            hole,
+            hole_radius,
+            blur,
+            color,
+        } => {
+            if rect.is_empty() {
+                return;
+            }
+            let radius = fitted(rect, radius);
+            let bounds = RoundedRect::from_rect(kurbo_rect(rect), kurbo_radii(radius));
+            scene.push_layer(Fill::NonZero, BlendMode::default(), 1.0, transform, &bounds);
+            let paint = (peniko_color(color).into(), None);
+            fill(scene, transform, paint, rect, Corners::ZERO);
+            if !hole.is_empty() {
+                let area = kurbo_rect(rect);
+                scene.push_layer(Fill::NonZero, Compose::DestOut, 1.0, transform, &area);
+                let place = (transform, half);
+                shadow(scene, place, hole, hole_radius, blur, Color::BLACK);
+                scene.pop_layer();
+            }
+            scene.pop_layer();
+        }
         PaintOp::StrokeRect {
             rect,
             radius,

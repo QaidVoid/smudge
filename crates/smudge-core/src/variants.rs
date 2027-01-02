@@ -376,6 +376,14 @@ impl PatchBuilder {
         })
     }
 
+    /// Sets the shadows that the edge casts into the node, in paint order. An
+    /// empty slice removes them.
+    pub fn inner_shadows(self, layers: Rc<[Shadow]>) -> Self {
+        self.push(StyleField::Shadows, move |style| {
+            style.paint.set_inner_shadows(Some(layers.clone()));
+        })
+    }
+
     /// Sets the fill painted behind the node.
     ///
     /// The color can be a [`Color`](crate::geometry::Color) or a

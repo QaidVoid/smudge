@@ -50,7 +50,7 @@ fn ceil(x: f32) -> u32 {
 
 impl Curves {
     /// Prepares the rows of `shape`.
-    pub(super) fn new(shape: Shape) -> Curves {
+    pub(crate) fn new(shape: Shape) -> Curves {
         let Shape { x0, y0, x1, y1, .. } = shape;
         let (radius, vertical) = (shape.radius, shape.vertical);
         let corner = |x, y, across, down, is_left| Corner {

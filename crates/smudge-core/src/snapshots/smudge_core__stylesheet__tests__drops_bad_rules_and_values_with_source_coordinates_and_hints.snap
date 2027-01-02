@@ -10,7 +10,7 @@ theme.css:5:3: unknown property 'backgound-color'; did you mean 'background-colo
 theme.css:7:10: invalid value for 'color': expected exactly three color components
 theme.css:8:12: invalid value for 'display': display: none is unsupported; use Element::hidden
 theme.css:9:3: the 'direction' property is unsupported; use Element::writing_direction
-theme.css:10:15: invalid value for 'box-shadow': inset shadows are not supported
+theme.css:10:15: invalid value for 'box-shadow': duplicate inset
 theme.css:11:17: invalid value for 'border-style': dashed borders need explicit lengths; use 'border-dash'
 theme.css:12:10: invalid value for 'inset': percentages are not supported in calc()
 theme.css:13:12: expected !important at the end of the declaration

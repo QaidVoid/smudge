@@ -20,7 +20,7 @@ use smudge_core::style::Edges;
 use smudge_core::transform::Affine;
 use smudge_core::tree::WidgetId;
 use smudge_cpu::glows::{self, Glows};
-use smudge_cpu::shadows::{REACH, ShadowKey};
+use smudge_cpu::shadows::{Inset, REACH, ShadowKey};
 
 use crate::atlas::{self, Atlas, Quad, Text};
 use crate::bitmaps::{Bitmaps, Pixels};
@@ -994,6 +994,10 @@ impl Encoder {
                 let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
                 ShadowKey::new(width / unit, height / unit, radius / unit).is_some()
             }
+            PaintOp::InnerShadow { rect, .. } => {
+                let longest = (rect.x1 - rect.x0).max(rect.y1 - rect.y0);
+                longest * self.scale < LARGEST_INSET
+            }
             PaintOp::Path(ref paint) => glows::is_whole(paint, self.scale),
             _ => true,
         }
@@ -1484,6 +1488,20 @@ impl Encoder {
                 blur,
                 color,
             } => self.shadow(rect, radius, blur, color, area),
+            PaintOp::InnerShadow {
+                rect,
+                radius,
+                hole,
+                hole_radius,
+                blur,
+                color,
+            } => {
+                if hole.is_empty() {
+                    self.fill(rect, radius, color)
+                } else {
+                    self.inner_shadow((rect, radius), (hole, hole_radius), blur, color, area)
+                }
+            }
             PaintOp::Glyphs {
                 origin,
                 ref brush,
@@ -1628,6 +1646,61 @@ impl Encoder {
         for part in [0, 1] {
             for down in &down {
                 for across in &across {
+                    let ([left, right], [top, bottom]) = (across[part], down[part]);
+                    self.floats.put(corners([left, top, right, bottom]));
+                }
+            }
+        }
+        true
+    }
+
+    /// Writes a shadow that lies inside of `rect` around `hole`, and returns
+    /// whether it has anything to show. Its bitmap leaves out the pixels in the
+    /// middle that repeat, and the middle is stretched over their place.
+    fn inner_shadow(
+        &mut self,
+        (rect, radius): (Rect, Corners),
+        (hole, hole_radius): (Rect, f32),
+        blur: f32,
+        color: Color,
+        area: PixelRect,
+    ) -> bool {
+        let Some(edges) = self.edges(rect).filter(|_| color.a > 0) else {
+            return false;
+        };
+        let hole = self.shift.rect(hole);
+        let hole = [hole.x0, hole.y0, hole.x1, hole.y1].map(|edge| edge * self.scale);
+        let shorter = (hole[2] - hole[0]).min(hole[3] - hole[1]);
+        let blurs = blur.is_finite() && blur > 0.0;
+        let mut inset = Inset {
+            edges,
+            radii: self.radii(radius, edges),
+            hole,
+            hole_radius: (hole_radius * self.scale).min(shorter / 2.0).max(0.0),
+            deviation: if blurs { blur * 0.5 * self.scale } else { 0.0 },
+        };
+        let margins = inset.margins();
+        let mut across = Slices::new([edges[0], edges[2]], [margins[0], margins[2]]);
+        let mut down = Slices::new([edges[1], edges[3]], [margins[1], margins[3]]);
+        if across.size().max(down.size()) as f32 > LARGEST_INSET {
+            across = Slices::whole(area.x, area.width);
+            down = Slices::whole(area.y, area.height);
+        }
+        for sides in [&mut inset.edges, &mut inset.hole] {
+            for (at, slices) in [&across, &down, &across, &down].into_iter().enumerate() {
+                let cut = if at < 2 { 0 } else { slices.cut };
+                sides[at] -= slices.start + cut as f32;
+            }
+        }
+        let size = (across.size(), down.size());
+        let bitmap = self.pictures.inset(&mut self.bitmaps, &inset, size);
+        self.bitmaps_used.push(bitmap);
+        let count = across.parts().count() * down.parts().count();
+        self.ints
+            .put([wire::STRETCH, bitmap as i32, argb(color), count as i32]);
+        for part in [0, 1] {
+            for down in down.parts() {
+                for across in across.parts() {
                     let ([left, right], [top, bottom]) = (across[part], down[part]);
                     self.floats.put(corners([left, top, right, bottom]));
                 }
@@ -1952,6 +2025,69 @@ fn is_large(items: &[DisplayItem]) -> bool {
 /// Returns whether one of `rims` lies at `end` in a direction.
 fn meets(rims: &[[f32; 2]], axis: usize, end: f32) -> bool {
     rims.iter().any(|rim| (rim[axis] - end).abs() <= END)
+}
+
+/// The longest side of the bitmap of an inner shadow in pixels. A longer one
+/// holds only what shows.
+const LARGEST_INSET: f32 = 2048.0;
+
+/// One direction of an inner shadow in whole pixels.
+struct Slices {
+    /// Where the first pixel starts on the view.
+    start: f32,
+    /// The pixels before and after the ones that repeat.
+    ends: [u32; 2],
+    /// How many pixels the bitmap leaves out. One of them stays, which covers
+    /// the place of all.
+    cut: u32,
+}
+
+impl Slices {
+    fn new([from, to]: [f32; 2], [before, after]: [u32; 2]) -> Slices {
+        let start = from.floor();
+        let length = (to.ceil() - start) as u32;
+        let kept = before.saturating_add(after).saturating_add(1);
+        if length > kept {
+            Slices {
+                start,
+                ends: [before, after],
+                cut: length - kept,
+            }
+        } else {
+            Slices {
+                start,
+                ends: [length, 0],
+                cut: 0,
+            }
+        }
+    }
+
+    /// Returns all of `length` pixels from `start` on.
+    fn whole(start: u32, length: u32) -> Slices {
+        Slices {
+            start: start as f32,
+            ends: [length, 0],
+            cut: 0,
+        }
+    }
+
+    /// Returns how many pixels the bitmap has.
+    fn size(&self) -> u32 {
+        self.ends[0] + self.ends[1] + u32::from(self.cut > 0)
+    }
+
+    /// Yields the ends of each part, on the view and in the bitmap.
+    fn parts(&self) -> impl Iterator<Item = [[f32; 2]; 2]> + use<> {
+        let [before, after] = self.ends.map(|pixels| pixels as f32);
+        let (start, cut) = (self.start, self.cut as f32);
+        let (view, last) = (start + before, start + before + cut + 1.0);
+        let parts = [
+            [[start, view], [0.0, before]],
+            [[view, last], [before + 0.5; 2]],
+            [[last, last + after], [before + 1.0, before + 1.0 + after]],
+        ];
+        parts.into_iter().take(if self.cut > 0 { 3 } else { 1 })
+    }
 }
 
 /// Splits one direction of a shadow between `ends` into the two sides that

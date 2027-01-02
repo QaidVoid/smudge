@@ -37,7 +37,7 @@ Selector { compounds: [Compound { name: Some("panel"), classes: [], root: false,
   BorderTopRightRadius: Length(Px(6.0))
   BorderBottomRightRadius: Length(Px(7.0))
   BorderBottomLeftRadius: Length(Px(8.0))
-  BoxShadow: Shadows([CssShadow { x: Px(1.0), y: Px(2.0), blur: Px(4.0), spread: Px(0.0), color: Literal(Color { r: 0, g: 0, b: 0, a: 136 }) }])
+  BoxShadow: Shadows([CssShadow { inset: false, x: Px(1.0), y: Px(2.0), blur: Px(4.0), spread: Px(0.0), color: Literal(Color { r: 0, g: 0, b: 0, a: 136 }) }])
   PaddingTop: Length(Px(1.0))
   PaddingRight: Length(Px(2.0))
   PaddingBottom: Length(Px(3.0))

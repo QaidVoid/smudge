@@ -20,6 +20,7 @@ use smudge_core::transform::Affine;
 
 use crate::glyph_cache::{GlyphCache, MAX_GLYPH_SIZE, MaskKey, Pixels};
 use crate::gradients::{PlacedShade, Shade};
+use crate::inset::InsetShape;
 use crate::paths::{PathKey, PathScratch, Source};
 use crate::renderer::ShownGlow;
 use crate::turned::{Turn, TurnedShape};
@@ -1279,6 +1280,24 @@ impl Canvas<'_> {
                 blur,
                 color,
             } => self.shadow(area, offset.rect(rect), radius, blur, color),
+            PaintOp::InnerShadow {
+                rect,
+                radius,
+                hole,
+                hole_radius,
+                blur,
+                color,
+            } => {
+                let Some(shape) = Shape::new(offset.rect(rect), radius, self.scale) else {
+                    return;
+                };
+                let hole = Shape::new(offset.rect(hole), Corners::all(hole_radius), self.scale);
+                let inset = InsetShape::new(shape, hole, deviation(blur) * self.scale);
+                self.fill(area, color, |y| {
+                    let row = inset.row(y);
+                    (row.clear(), move |x| row.coverage(x))
+                });
+            }
             PaintOp::StrokeRect {
                 rect,
                 radius,
@@ -2105,6 +2124,16 @@ impl Shape {
             radius,
             vertical: radius,
         })
+    }
+}
+
+/// Returns the standard deviation of a `blur`, which is zero for one that draws
+/// without.
+pub(crate) fn deviation(blur: f32) -> f32 {
+    if blur.is_finite() && blur > 0.0 {
+        (blur * 0.5).max(1e-5)
+    } else {
+        0.0
     }
 }
 

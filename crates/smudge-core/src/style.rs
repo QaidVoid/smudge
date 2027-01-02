@@ -591,7 +591,9 @@ impl PropSet {
         clone_field!(GridRows, layout.grid_rows);
         copy!(ColumnSpan, layout.column_span);
         copy!(RowSpan, layout.row_span);
-        clone_field!(Shadows, paint.shadows);
+        if self.contains(StyleField::Shadows) {
+            style.paint.copy_shadows(&source.paint);
+        }
         copy!(Background, paint.background);
         copy!(BorderColor, paint.border_color);
         for (field, slot) in [
@@ -955,7 +957,8 @@ impl LayoutProps {
     }
 }
 
-/// One outer shadow layer beneath an element's own painting.
+/// One shadow layer, beneath an element's own painting or
+/// [inside of it](crate::element::Element::inner_shadows).
 ///
 /// Layers use the element's largest corner radius when its corners differ.
 /// Blur is approximated consistently by the renderers. Shadows affect paint
@@ -1259,6 +1262,26 @@ impl PaintProps {
         self.rare.as_ref()?.fade
     }
 
+    /// Returns the shadows that the edge of the node casts into it, or `None`
+    /// when it has none.
+    pub fn inner_shadows(&self) -> Option<&Rc<[Shadow]>> {
+        self.rare.as_ref()?.inner_shadows.as_ref()
+    }
+
+    /// Sets what [`PaintProps::inner_shadows`] returns. It allocates only for
+    /// a shadow.
+    pub fn set_inner_shadows(&mut self, layers: Option<Rc<[Shadow]>>) {
+        let layers = layers.filter(|layers| !layers.is_empty());
+        if layers.as_ref() != self.inner_shadows() {
+            Rc::make_mut(self.rare.get_or_insert_default()).inner_shadows = layers;
+        }
+    }
+
+    pub(crate) fn copy_shadows(&mut self, source: &PaintProps) {
+        self.shadows.clone_from(&source.shadows);
+        self.set_inner_shadows(source.inner_shadows().cloned());
+    }
+
     /// Returns the spring that `moved` changes under, or `None` when it changes
     /// at once.
     pub(crate) fn transition_of(&self, moved: Moved) -> Option<Spring> {
@@ -1384,6 +1407,7 @@ pub(crate) struct Rare {
     /// Where a fade in comes from and a fade out goes to.
     pub(crate) fade_transform: Option<Transform>,
     pub(crate) cursor: Option<crate::window::Cursor>,
+    pub(crate) inner_shadows: Option<Rc<[Shadow]>>,
     /// The springs of the single properties, while they differ.
     pub(crate) springs: Option<Rc<Springs>>,
     /// The colors of single sides of the border.

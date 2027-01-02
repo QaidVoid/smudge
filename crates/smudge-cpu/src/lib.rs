@@ -29,6 +29,7 @@ mod glyph_cache;
 #[cfg(not(target_family = "wasm"))]
 pub mod glyphs;
 mod gradients;
+mod inset;
 mod paths;
 #[cfg(not(target_family = "wasm"))]
 mod pixels;

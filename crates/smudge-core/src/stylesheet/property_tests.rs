@@ -293,9 +293,9 @@ fn arbitrary_css_spellings_get_diagnostics_instead_of_silent_fallbacks() {
             .contains("border-dash")
     );
     assert!(
-        parse_property("box-shadow", "inset 1px 2px")
+        parse_property("box-shadow", "inset 1px 2px inset")
             .unwrap_err()
-            .contains("inset")
+            .contains("duplicate inset")
     );
     assert!(parse_property("font-weight", "900.5").is_err());
     assert!(parse_property("flex-direction", "row-reverse").is_err());

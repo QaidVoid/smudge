@@ -28,6 +28,7 @@ let card = panel()
 | `corner_radius` | An `f32`, a `RadiusToken`, or a closure, the same on all four corners. |
 | `corner_radii` | A `Corners` of `f32` radii, a `CornerRadii` with an `f32` or a `RadiusToken` per corner, or a closure returning a `CornerRadii`, such as a card whose top corners are square under a header. |
 | `shadows` | An `Rc<[Shadow]>`, or a closure returning one, with outer shadow layers in paint order. |
+| `inner_shadows` | The same, with shadows that the edge casts [into the element](#shadows). |
 | `text_color` | A color or token, as for `background`. Text inherits it from the nearest ancestor that sets it, including a container. |
 | `underline` | Whether a label's text draws an underline, in its text color. Rich text uses [`::link`](#parts) for link underlines. Containers ignore this setting. |
 | `strikethrough` | Whether a line runs through a label's text, in its text color. The spans of a rich text have a `strikethrough` of their own. In code as in a stylesheet, the two lines are one setting, so either of them replaces the `text-decoration` of a sheet. |
@@ -121,6 +122,26 @@ let card = panel()
 `with_spread(f32)` grows the shadow rectangle on every side and adds the same amount to its corner radius before blur. A negative spread shrinks both, with the radius clamped to zero so it never becomes negative. An empty shadow rectangle draws nothing. If the node has asymmetric corner radii, every shadow uses the largest corner radius before applying spread.
 
 Layers paint in array order. The first layer is lowest, so the wide shadow above sits below the tight one, and every layer stays beneath the node's fill. Blur expands paint damage bounds, not layout bounds. Shadows never change layout or hit testing. Shadow colors accept theme tokens, as the wide layer does here, and a theme color change repaints them without layout.
+
+`Element::inner_shadows` takes the same layers and draws them inside the node, as for a field that looks sunk in or a button that is pressed:
+
+```rust
+let well = panel()
+    .padding(px(12.0))
+    .background(ColorToken::SURFACE)
+    .corner_radius(8.0)
+    .inner_shadows(Rc::<[Shadow]>::from([Shadow::new(
+        Point { x: 0.0, y: 2.0 },
+        6.0,
+        ColorToken::BACKDROP,
+    )]));
+```
+
+They lie over the fill and under the border and the content. The offset moves the part that stays free, so a positive `y` lets the upper edge cast the shadow, and a spread makes that part smaller. In a stylesheet, `inset` turns a layer of `box-shadow` into one of these:
+
+```css
+button:active { box-shadow: inset 0 2px 5px rgb(0 0 0 / 35%); }
+```
 
 ## Theme tokens
 

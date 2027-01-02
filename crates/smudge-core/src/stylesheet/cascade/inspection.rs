@@ -361,7 +361,14 @@ impl Priority {
         );
         field!(ColumnSpan, GridColumn, layout.column_span.to_string());
         field!(RowSpan, GridRow, layout.row_span.to_string());
-        field!(Shadows, BoxShadow, format!("{:?}", paint.shadows));
+        field!(
+            Shadows,
+            BoxShadow,
+            match paint.inner_shadows() {
+                None => format!("{:?}", paint.shadows),
+                Some(inner) => format!("{:?}, inset {inner:?}", paint.shadows),
+            }
+        );
         field!(
             Background,
             BackgroundColor,

@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use smudge_core::geometry::PixelRect;
 use smudge_core::image::Image;
-use smudge_cpu::shadows::{self, ShadowKey};
+use smudge_cpu::shadows::{self, Inset, ShadowKey};
 
 use crate::bitmaps::{Bitmaps, Pixels};
 
@@ -43,6 +43,9 @@ enum Key {
     Shadow(ShadowKey),
     /// The pixels of a shadow whose mask is too large to stretch.
     Sharp(Sharp),
+    /// An inner shadow: its edges, radii, hole, the radius of the hole and its
+    /// deviation in small parts of a pixel, and the size of the bitmap.
+    Inset([i32; 14], (u32, u32)),
 }
 
 /// A shadow on the pixels that show it: its four edges around their corner,
@@ -187,6 +190,24 @@ impl Pictures {
         let key = Key::Sharp((lengths.map(|length| (length * 1024.0).round() as i32), size));
         self.find(bitmaps, key, size, || {
             Pixels::new(shadows::mask(edges, radius, deviation, area))
+        })
+    }
+
+    /// Returns the bitmap with the first pixels of an inner shadow.
+    pub(crate) fn inset(
+        &mut self,
+        bitmaps: &mut Bitmaps,
+        inset: &Inset,
+        size: (u32, u32),
+    ) -> usize {
+        let mut lengths = [0; 14];
+        let parts = inset.edges.iter().chain(&inset.radii).chain(&inset.hole);
+        let parts = parts.chain([&inset.hole_radius, &inset.deviation]);
+        for (length, part) in lengths.iter_mut().zip(parts) {
+            *length = (part * 1024.0).round() as i32;
+        }
+        self.find(bitmaps, Key::Inset(lengths, size), size, || {
+            Pixels::new(inset.mask(size))
         })
     }
 

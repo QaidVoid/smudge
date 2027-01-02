@@ -73,6 +73,22 @@ fn shadows() {
                 .with_spread(-1.0),
         ]))
         .child(label("Saved"));
+
+    let well = panel()
+        .padding(px(12.0))
+        .background(ColorToken::SURFACE)
+        .corner_radius(8.0)
+        .inner_shadows(Rc::<[Shadow]>::from([Shadow::new(
+            Point { x: 0.0, y: 2.0 },
+            6.0,
+            ColorToken::BACKDROP,
+        )]));
+
+    let sheet = smudge::core::stylesheet::Stylesheet::parse(
+        "pressed.css",
+        "button:active { box-shadow: inset 0 2px 5px rgb(0 0 0 / 35%); }",
+    );
+    assert!(sheet.diagnostics().is_empty(), "{:?}", sheet.diagnostics());
 }
 
 #[test]

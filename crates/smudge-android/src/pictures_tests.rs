@@ -185,6 +185,103 @@ fn a_shadow_has_the_pixels_of_the_cpu_renderer() {
 }
 
 #[test]
+fn an_inner_shadow_has_the_pixels_of_the_cpu_renderer_from_a_small_bitmap() {
+    let corners = Corners {
+        top_left: 14.0,
+        top_right: 3.0,
+        bottom_right: 22.0,
+        bottom_left: 0.0,
+    };
+    let cases = [
+        (
+            Rect::new(20.3, 10.7, 180.2, 140.4),
+            Corners::all(9.0),
+            (3.0, 4.0),
+            1.0,
+            12.0,
+        ),
+        (
+            Rect::new(20.0, 10.0, 180.0, 140.0),
+            corners,
+            (0.0, 2.0),
+            0.0,
+            6.0,
+        ),
+        (
+            Rect::new(20.5, 10.5, 180.5, 140.0),
+            Corners::ZERO,
+            (0.0, 1.0),
+            0.0,
+            0.0,
+        ),
+        (
+            Rect::new(60.0, 60.0, 70.5, 130.0),
+            Corners::all(5.0),
+            (0.0, 0.0),
+            2.0,
+            24.0,
+        ),
+        (
+            Rect::new(40.0, 30.0, 90.0, 80.0),
+            Corners::all(4.0),
+            (80.0, 0.0),
+            0.0,
+            4.0,
+        ),
+        (
+            Rect::new(40.0, 30.0, 90.0, 80.0),
+            Corners::all(4.0),
+            (0.0, 0.0),
+            -2.0,
+            5.0,
+        ),
+        (
+            Rect::new(-900.0, -900.0, 4000.0, 120.0),
+            Corners::all(400.0),
+            (0.0, 0.0),
+            0.0,
+            9.0,
+        ),
+    ];
+    for scale in [1.0, 1.25] {
+        for (rect, radius, (x, y), spread, blur) in cases {
+            let mut list = DisplayList::new();
+            list.push_op(PaintOp::InnerShadow {
+                rect,
+                radius,
+                hole: Rect::new(
+                    rect.x0 + x + spread,
+                    rect.y0 + y + spread,
+                    rect.x1 + x - spread,
+                    rect.y1 + y - spread,
+                ),
+                hole_radius: (radius.top_left - spread).max(0.0),
+                blur,
+                color: Color::BLACK,
+            });
+            list.finish();
+            let externals = ExternalTable::default();
+            let frame = frame(&list, &externals, scale);
+            let mut encoder = Encoder::new();
+            encoder.encode(&frame, None, (200, 160));
+            let mut java = Java::default();
+            let (ints, floats) = java.fetch(&mut encoder);
+            let found = stretch(&java, &ints, &floats);
+            let mut renderer = CpuRenderer::new(200, 160);
+            renderer.render(&frame);
+            let wanted = renderer.pixels().iter().skip(3).step_by(4);
+            assert!(wanted.clone().any(|alpha| *alpha > 0), "{rect:?} shows");
+            let apart = found.iter().zip(wanted).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(apart <= Some(2), "{apart:?} for {rect:?}, {spread}, {blur}");
+            if spread == 0.0 && blur == 0.0 {
+                let (width, height, _) = java.bitmaps[&ints[1]];
+                assert!(width * height < 100, "{width} by {height}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_glow_at_the_end_of_the_layout_has_the_pixels_of_the_cpu_renderer() {
     for scale in [1.0, 1.25, 2.625, 3.0] {
         let [right, bottom] = [200.0, 160.0].map(|side: f32| (side / scale).round());
